@@ -5,6 +5,7 @@ import { initializeApp, getApps, getApp } from "firebase/app";
 import { getFirestore, doc, getDoc, setDoc, updateDoc, collection, getDocs, query, orderBy, limit } from "firebase/firestore";
 import firebaseConfig from "./firebase-applet-config.json" assert { type: "json" };
 import { sendOrderEmails, getOrCreateSpreadsheet, appendOrderToSheet, createCalendarEvent } from "./src/google-api.ts";
+import { resolveCatalogItem, ResolvedCatalogItem } from "./src/menu-catalog.ts";
 
 /**
  * Initialize Firebase on the server-side using the same applet configuration.
@@ -314,79 +315,272 @@ async function startServer() {
     }
   });
 
-  // Helper: Backend shipping & Chicago local pickup calculation for Chin Chin orders
-  function calculateChinChinShippingBackend(orderDetails: any) {
-    if (!orderDetails?.isChinChinOnly) {
-      return {};
+  interface VerifiedLineItem extends ResolvedCatalogItem {
+    quantity: number;
+    lineTotal: number;
+  }
+
+  // Helper: Validates cart items/quantities against authoritative catalog and recomputes
+  // all subtotals, shipping/delivery fees, totals, and Chicago local pickup logic on the server.
+  function validateAndBuildServerOrder(rawBody: any): { error?: string; order?: any } {
+    if (!rawBody || typeof rawBody !== "object") {
+      return { error: "Invalid request payload." };
     }
 
-    const subtotal = Number(orderDetails.subtotal) || 0;
-    // - Free shipping for all orders over $100 ($100+)
-    // - Shipping charges of $10 apply for Orders < $100
-    const shippingFee = subtotal > 0 && subtotal < 100 ? 10.0 : 0.0;
-    const totalAmount = subtotal + shippingFee;
+    const customerName = typeof rawBody.customerName === "string" ? rawBody.customerName.trim().slice(0, 120) : "";
+    const customerEmail = typeof rawBody.customerEmail === "string" ? rawBody.customerEmail.trim().slice(0, 160) : "";
+    const customerPhone = typeof rawBody.customerPhone === "string" ? rawBody.customerPhone.trim().slice(0, 40) : "";
 
-    const locationText = [
-      orderDetails.shippingCity,
-      orderDetails.deliveryAddress,
-      orderDetails.shippingState
-    ]
-      .filter(Boolean)
-      .join(' ');
-    const isChicagoLocation = /\bchicago\b/i.test(locationText);
+    if (!customerName) return { error: "Customer name is required." };
+    if (!customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
+      return { error: "A valid customer email is required." };
+    }
+    if (!customerPhone) return { error: "Customer phone number is required." };
 
-    if (isChicagoLocation) {
-      const pickupAddressNote =
-        'Shipping location is Chicago: all pickups will be local and the address will be sent when your order is confirmed.';
+    if (!Array.isArray(rawBody.cartItems) || rawBody.cartItems.length === 0) {
+      return { error: "Order must include at least one valid menu item." };
+    }
+    if (rawBody.cartItems.length > 100) {
+      return { error: "Too many line items in a single order." };
+    }
+
+    // Aggregate quantities per item ID and verify against authoritative menu catalog
+    const qtyById = new Map<string, number>();
+    for (const entry of rawBody.cartItems) {
+      if (!entry || typeof entry !== "object" || typeof entry.id !== "string") {
+        return { error: "Malformed cart item entry." };
+      }
+      const catalogItem = resolveCatalogItem(entry.id);
+      if (!catalogItem) {
+        return { error: `Unknown menu item ID: ${entry.id}` };
+      }
+      const qty = Number(entry.quantity);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 500) {
+        return { error: `Invalid quantity for ${catalogItem.name}. Must be an integer between 1 and 500.` };
+      }
+      const combined = (qtyById.get(catalogItem.id) || 0) + qty;
+      if (combined > 500) {
+        return { error: `Total quantity for ${catalogItem.name} exceeds limit (500).` };
+      }
+      qtyById.set(catalogItem.id, combined);
+    }
+
+    const verifiedItems: VerifiedLineItem[] = [];
+    for (const [id, quantity] of qtyById.entries()) {
+      const catalogItem = resolveCatalogItem(id)!;
+      const lineTotal = Math.round(catalogItem.price * quantity * 100) / 100;
+      verifiedItems.push({
+        ...catalogItem,
+        quantity,
+        lineTotal
+      });
+    }
+
+    const isChinChinOnly = verifiedItems.every((item) => item.id.startsWith("chops-chin-chin"));
+    const subtotal = Math.round(verifiedItems.reduce((sum, item) => sum + item.lineTotal, 0) * 100) / 100;
+
+    const currencySuffix = isChinChinOnly ? "" : " CAD";
+    const itemsText = verifiedItems
+      .map(
+        (item) =>
+          `- ${item.name} (${item.unit}) x ${item.quantity} : $${item.lineTotal.toFixed(2)}${currencySuffix}`
+      )
+      .join("\n");
+    const categories = verifiedItems.map((item) => item.category).join(", ");
+    const quantities = verifiedItems.map((item) => item.quantity).join(", ");
+    const itemsList = verifiedItems.map((item) => `${item.name} (x${item.quantity})`).join(", ");
+
+    const now = new Date();
+    const dateOrdered = now.toISOString().split("T")[0];
+    const timeOrdered = now.toTimeString().split(" ")[0].substring(0, 5);
+
+    const safeOrderIdPrefix = isChinChinOnly ? "ISC-CC-" : "ISC-";
+    const rawId = typeof rawBody.id === "string" ? rawBody.id.trim() : "";
+    const orderId = /^ISC-(?:CC-)?[A-Za-z0-9_-]{4,24}$/.test(rawId)
+      ? rawId
+      : `${safeOrderIdPrefix}${Date.now()}`;
+
+    const shippingStreet = typeof rawBody.shippingStreet === "string" ? rawBody.shippingStreet.trim().slice(0, 160) : undefined;
+    const shippingCity = typeof rawBody.shippingCity === "string" ? rawBody.shippingCity.trim().slice(0, 80) : undefined;
+    const shippingState = typeof rawBody.shippingState === "string" ? rawBody.shippingState.trim().slice(0, 60) : undefined;
+    const shippingPostalCode = typeof rawBody.shippingPostalCode === "string" ? rawBody.shippingPostalCode.trim().slice(0, 30) : undefined;
+    const rawDeliveryAddress = typeof rawBody.deliveryAddress === "string" ? rawBody.deliveryAddress.trim().slice(0, 300) : "";
+
+    const specialInstructions = typeof rawBody.specialInstructions === "string" ? rawBody.specialInstructions.trim().slice(0, 1000) : "";
+    const interacRefNumber = typeof rawBody.interacRefNumber === "string" && rawBody.interacRefNumber.trim()
+      ? rawBody.interacRefNumber.trim().slice(0, 80)
+      : undefined;
+
+    const eventDate = typeof rawBody.eventDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawBody.eventDate)
+      ? rawBody.eventDate
+      : dateOrdered;
+    const eventTime = typeof rawBody.eventTime === "string" && /^\d{2}:\d{2}$/.test(rawBody.eventTime)
+      ? rawBody.eventTime
+      : timeOrdered;
+
+    if (isChinChinOnly) {
+      const deliveryAddress =
+        rawDeliveryAddress ||
+        [shippingStreet, shippingCity, [shippingState, shippingPostalCode].filter(Boolean).join(" ")]
+          .filter(Boolean)
+          .join(", ");
+
+      if (!deliveryAddress) {
+        return { error: "Shipping address is required for Chin Chin orders." };
+      }
+
+      // Authoritative Chin Chin shipping rules:
+      // - Free shipping for all orders $100+
+      // - $10 shipping fee for orders < $100
+      const shippingFee = subtotal > 0 && subtotal < 100 ? 10.0 : 0.0;
+      const totalAmount = Math.round((subtotal + shippingFee) * 100) / 100;
+
+      const locationText = [shippingCity, deliveryAddress, shippingState].filter(Boolean).join(" ");
+      const isChicagoLocation = /\bchicago\b/i.test(locationText);
+      const pickupAddressNote = isChicagoLocation
+        ? "Shipping location is Chicago: all pickups will be local and the address will be sent when your order is confirmed."
+        : undefined;
+
+      const shippingDisplay = shippingFee === 0 ? "FREE ($0.00)" : `$${shippingFee.toFixed(2)}`;
+      const billingHtml = `
+      <p style="margin: 4px 0; font-size: 13px;"><b>Subtotal:</b> $${subtotal.toFixed(2)}</p>
+      <p style="margin: 4px 0; font-size: 13px;"><b>Shipping Fee:</b> ${shippingDisplay}</p>
+      <p style="margin: 4px 0; font-size: 14px; font-weight: bold; color: #4B2F1D;"><b>Total:</b> $${totalAmount.toFixed(2)}</p>
+    `;
+
       return {
-        orderType: 'pickup',
-        subtotal,
-        shippingFee,
-        totalAmount,
-        isChicagoLocalPickup: true,
-        pickupAddressNote,
-        backendShippingLogic: {
+        order: stripUndefined({
+          id: orderId,
+          customerName,
+          customerEmail,
+          customerPhone,
+          eventDate,
+          eventTime,
+          orderDate: eventDate,
+          orderTime: eventTime,
+          dateOrdered,
+          timeOrdered,
+          orderType: isChicagoLocation ? "pickup" : "delivery",
+          deliveryAddress,
+          shippingStreet,
+          shippingCity,
+          shippingState,
+          shippingPostalCode,
+          specialInstructions,
+          interacRefNumber,
+          paymentMethod: "interac",
           isChinChinOnly: true,
+          isDepositPaid: false,
+          isFullPaymentMade: false,
+          paymentStatus: "PENDING PAYMENT",
           subtotal,
           shippingFee,
-          freeShippingQualified: subtotal >= 100,
-          isChicagoLocation: true,
-          fulfillmentMode: 'local_pickup',
-          pickupAddressNote
-        }
+          totalAmount,
+          amountPaid: totalAmount,
+          isChicagoLocalPickup: isChicagoLocation,
+          pickupAddressNote,
+          backendShippingLogic: {
+            isChinChinOnly: true,
+            subtotal,
+            shippingFee,
+            freeShippingQualified: subtotal >= 100,
+            isChicagoLocation,
+            fulfillmentMode: isChicagoLocation ? "local_pickup" : "shipping",
+            ...(pickupAddressNote ? { pickupAddressNote } : {})
+          },
+          verifiedCartItems: verifiedItems.map(({ id, name, unit, price, quantity, lineTotal }) => ({
+            id,
+            name,
+            unit,
+            price,
+            quantity,
+            lineTotal
+          })),
+          itemsText,
+          categories,
+          quantities,
+          items: itemsList,
+          billingHtml,
+          syncStatus: "pending",
+          createdAt: Date.now()
+        })
       };
     }
 
+    // Standard Catering Order validation
+    const orderType = rawBody.orderType;
+    if (orderType !== "delivery" && orderType !== "pickup") {
+      return { error: "Invalid fulfillment method. Must be 'delivery' or 'pickup'." };
+    }
+    if (orderType === "delivery" && !rawDeliveryAddress) {
+      return { error: "Delivery address is required for delivery orders." };
+    }
+
+    const deliveryFee = orderType === "delivery" ? 25.0 : 0.0;
+    const totalAmount = Math.round((subtotal + deliveryFee) * 100) / 100;
+    const totalPaid = 0.0;
+    const remainingBalance = totalAmount;
+
+    const billingHtml = `
+      <p style="margin: 4px 0; font-size: 13px;"><b>Subtotal:</b> $${subtotal.toFixed(2)} CAD</p>
+      ${orderType === "delivery" ? `<p style="margin: 4px 0; font-size: 13px;"><b>Delivery Fee:</b> $25.00 CAD</p>` : ""}
+      <p style="margin: 4px 0; font-size: 14px; font-weight: bold; color: #4B2F1D;"><b>Total:</b> $${totalAmount.toFixed(2)} CAD</p>
+      <p style="margin: 4px 0; font-size: 13px; color: #065f46;"><b>Amount Paid:</b> $${totalPaid.toFixed(2)} CAD</p>
+      <p style="margin: 4px 0; font-size: 13px; color: #991b1b;"><b>Remaining Balance:</b> $${remainingBalance.toFixed(2)} CAD</p>
+    `;
+
     return {
-      subtotal,
-      shippingFee,
-      totalAmount,
-      isChicagoLocalPickup: false,
-      backendShippingLogic: {
-        isChinChinOnly: true,
+      order: stripUndefined({
+        id: orderId,
+        customerName,
+        customerEmail,
+        customerPhone,
+        eventDate,
+        eventTime,
+        orderDate: eventDate,
+        orderTime: eventTime,
+        dateOrdered,
+        timeOrdered,
+        orderType,
+        deliveryAddress: orderType === "delivery" ? rawDeliveryAddress : undefined,
+        specialInstructions,
+        interacRefNumber,
+        paymentMethod: interacRefNumber || rawBody.paymentMethod === "interac" ? "interac" : null,
+        isChinChinOnly: false,
+        isDepositPaid: false,
+        isFullPaymentMade: false,
+        paymentStatus: "PENDING PAYMENT",
         subtotal,
-        shippingFee,
-        freeShippingQualified: subtotal >= 100,
-        isChicagoLocation: false,
-        fulfillmentMode: 'shipping'
-      }
+        deliveryFee,
+        totalAmount,
+        amountPaid: totalPaid,
+        verifiedCartItems: verifiedItems.map(({ id, name, unit, price, quantity, lineTotal }) => ({
+          id,
+          name,
+          unit,
+          price,
+          quantity,
+          lineTotal
+        })),
+        itemsText,
+        categories,
+        quantities,
+        items: itemsList,
+        billingHtml,
+        syncStatus: "pending",
+        createdAt: Date.now()
+      })
     };
   }
 
   // API Route: Processes incoming order submissions from customers
   app.post("/api/submit-order", async (req, res) => {
     try {
-      const orderDetails = req.body;
-      const orderId = orderDetails.id || `ISC-${Date.now()}`;
-      const shippingBackendMeta = calculateChinChinShippingBackend(orderDetails);
-
-      const newOrder = stripUndefined({
-        ...orderDetails,
-        ...shippingBackendMeta,
-        id: orderId,
-        syncStatus: "pending",
-        createdAt: Date.now()
-      });
+      const { error: validationError, order: newOrder } = validateAndBuildServerOrder(req.body);
+      if (validationError || !newOrder) {
+        return res.status(400).json({ error: validationError || "Invalid order data." });
+      }
+      const orderId = newOrder.id;
 
       // Push to in-memory orders
       memOrders.unshift(newOrder);

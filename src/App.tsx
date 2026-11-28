@@ -418,6 +418,7 @@ export default function App() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 ...finalOrder,
+                cartItems: cart.map((item) => ({ id: item.menuItem.id, quantity: item.quantity })),
                 itemsText,
                 categories,
                 quantities,
@@ -433,7 +434,8 @@ export default function App() {
         });
         
         if (!response.ok) {
-            throw new Error('Failed to submit order to server.');
+            const errData = await response.json().catch(() => null);
+            throw new Error(errData?.error || 'Failed to submit order to server.');
         }
     } catch (err: any) {
         console.error('Submission failed:', err);
@@ -655,11 +657,16 @@ We turn your catering events into golden culinary moments.
                     setIsChinChinPage(true);
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
-                  className="flex items-center gap-1.5 bg-[#FAF5EE] text-[#8B5E34] border border-[#E8DAC6] hover:bg-[#F2E8DA] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                  className="group relative flex items-center gap-2 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-600 hover:via-orange-600 hover:to-amber-700 text-white px-4 py-2.5 rounded-full text-sm font-extrabold tracking-wide shadow-lg shadow-amber-500/40 hover:shadow-xl hover:shadow-orange-500/50 ring-2 ring-amber-300 ring-offset-2 ring-offset-white hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer whitespace-nowrap"
                   title="View Chin Chin sizes ($17.50, $27.50, $48.50) and photo gallery"
                 >
-                  <Cookie className="w-3.5 h-3.5 text-[#8B5E34]" />
-                  <span>Order Chin Chin here</span>
+                  <span className="relative flex h-2.5 w-2.5 shrink-0">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-100 opacity-85"></span>
+                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-white"></span>
+                  </span>
+                  <Cookie className="w-4 h-4 text-amber-100 shrink-0 transition-transform duration-200 group-hover:rotate-12" />
+                  <span className="drop-shadow-xs">Order Chin Chin here</span>
+                  <ArrowRight className="w-4 h-4 text-amber-100 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5" />
                 </button>
 
                 {/* Small Cart Active Button */}
@@ -761,6 +768,19 @@ We turn your catering events into golden culinary moments.
 
       {/* MAIN LAYOUT WRAPPER */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {/* DIETARY & POLICIES FOOTNOTE */}
+        <div className="bg-[#fdfbf7] rounded-2xl p-4 border border-gray-200 text-xs text-gray-600 space-y-1 mb-6">
+          <p className="font-semibold text-gray-800 flex items-center gap-1.5">
+            <AlertCircle className="w-3.5 h-3.5 text-[#8B5E34]" />
+            Isaiah Sixty Creations Ordering Notice:
+          </p>
+          <ul className="list-disc list-inside space-y-1 text-gray-500 pl-1">
+            <li>We require a minimum 48-hour advanced booking for large tray sizes.</li>
+            <li>Estimated items (*) like swallow rolls and plain rice trays are custom adjustable to cater to custom crowd guest count requests.</li>
+            <li>Please explicitly state allergies or spices customization requests inside the Special Instructions chef box.</li>
+          </ul>
+        </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           
           {/* LEFT SECTION (MENU SELECTION) - TAKES UP 7 COLUMNS */}
@@ -795,23 +815,23 @@ We turn your catering events into golden culinary moments.
               </div>
 
               {/* HORIZONTAL CATEGORY SCROLL FILTER */}
-              <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-thin scrollbar-thumb-gray-200 scrollbar-track-transparent">
+              <div className="flex items-center gap-2.5 overflow-x-auto pb-2.5 scrollbar-thin scrollbar-thumb-gray-200 scrollbar-track-transparent">
                 <button
                   onClick={() => setSelectedCategory('All')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-full transition-all shrink-0 flex items-center gap-1.5 ${
+                  className={`px-[14.5px] py-[7.5px] text-[14.4px] font-medium rounded-full transition-all shrink-0 flex items-center gap-2 ${
                     selectedCategory === 'All'
                       ? 'bg-[#8B5E34] text-white shadow-sm'
                       : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                   }`}
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Sparkles className="w-[17px] h-[17px]" />
                   All Categories
                 </button>
                 {CATEGORIES.map((cat) => (
                   <button
                     key={cat.name}
                     onClick={() => setSelectedCategory(cat.name)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-full transition-all shrink-0 flex items-center gap-1.5 ${
+                    className={`px-[14.5px] py-[7.5px] text-[14.4px] font-medium rounded-full transition-all shrink-0 flex items-center gap-2 [&_svg]:w-[19px] [&_svg]:h-[19px] ${
                       selectedCategory === cat.name
                         ? 'bg-[#8B5E34] text-white shadow-sm'
                         : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
@@ -1004,19 +1024,6 @@ We turn your catering events into golden culinary moments.
               </AnimatePresence>
             </div>
 
-            {/* DIETARY & POLICIES FOOTNOTE */}
-            <div className="bg-[#fdfbf7] rounded-2xl p-4 border border-gray-200 text-xs text-gray-600 space-y-1">
-              <p className="font-semibold text-gray-800 flex items-center gap-1.5">
-                <AlertCircle className="w-3.5 h-3.5 text-[#8B5E34]" />
-                Isaiah Sixty Creations Ordering Notice:
-              </p>
-              <ul className="list-disc list-inside space-y-1 text-gray-500 pl-1">
-                <li>We require a minimum 48-hour advanced booking for large tray sizes.</li>
-                <li>Estimated items (*) like swallow rolls and plain rice trays are custom adjustable to cater to custom crowd guest count requests.</li>
-                <li>Please explicitly state allergies or spices customization requests inside the Special Instructions chef box.</li>
-              </ul>
-            </div>
-
           </section>
 
           {/* RIGHT SECTION (CART SUMMARY & PAYMENT TRACKING) - TAKES UP 5 COLUMNS */}
@@ -1029,29 +1036,6 @@ We turn your catering events into golden culinary moments.
                   <ShoppingBag className="w-4 h-4 text-[#8B5E34]" />
                   <h3 className="font-display font-semibold text-sm">Catering Cart Summary</h3>
                 </div>
-              </div>
-
-              {/* BUTTON FOR USERS WHO WANT TO ORDER ONLY CHIN CHIN */}
-              <div className="p-3 bg-[#FAF5EE] border-b border-[#DFCBB2]/70 flex items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2 text-xs">
-                  <Cookie className="w-4 h-4 text-[#8B5E34] shrink-0" />
-                  <div>
-                    <span className="font-bold text-gray-900 block">Want to order only Chin Chin?</span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsCartDropdownOpen(false);
-                    window.location.hash = '#chinchin';
-                    setIsChinChinPage(true);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-[#8B5E34] hover:bg-[#724a25] text-white text-xs font-bold transition-colors whitespace-nowrap cursor-pointer shadow-xs flex items-center gap-1.5"
-                >
-                  <span>Go to Chin Chin Page</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
               </div>
 
               {cart.length > 0 ? (
@@ -1186,20 +1170,6 @@ We turn your catering events into golden culinary moments.
                   <ShoppingBag className="w-8 h-8 text-gray-300 mx-auto stroke-1" />
                   <p className="text-sm font-medium text-gray-600">Your catering order cart is empty.</p>
                   <p className="text-xs text-gray-400">Add dishes from the menu on the left, or order Chin Chin directly.</p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsCartDropdownOpen(false);
-                      window.location.hash = '#chinchin';
-                      setIsChinChinPage(true);
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#FAF5EE] hover:bg-[#F3E7D5] border border-[#DFCBB2] text-[#8B5E34] text-xs font-bold transition-colors cursor-pointer"
-                  >
-                    <Cookie className="w-3.5 h-3.5" />
-                    <span>Order Only Chin Chin</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
                 </div>
               )}
             </div>
@@ -1433,7 +1403,7 @@ We turn your catering events into golden culinary moments.
 
                       <div className="p-3 bg-[#fdfbf7] border border-[#f5efeb] rounded-xl space-y-2">
                         <h4 className="text-xs font-bold text-[#4B2F1D]">
-                          For US customers using Zelle
+                          For US customers ordering chin-chin
                         </h4>
                         <p className="text-xs text-gray-700 font-medium leading-relaxed">
                           Send Zelle payments to:

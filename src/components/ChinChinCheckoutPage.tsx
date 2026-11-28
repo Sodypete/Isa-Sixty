@@ -224,6 +224,7 @@ export const ChinChinCheckoutPage: React.FC<ChinChinCheckoutPageProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...finalOrder,
+          cartItems: cart.map((item) => ({ id: item.menuItem.id, quantity: item.quantity })),
           itemsText,
           categories,
           quantities,
@@ -239,7 +240,8 @@ export const ChinChinCheckoutPage: React.FC<ChinChinCheckoutPageProps> = ({
       });
 
       if (!response.ok) {
-        throw new Error('Failed to submit order to server.');
+        const errData = await response.json().catch(() => null);
+        throw new Error(errData?.error || 'Failed to submit order to server.');
       }
     } catch (err: any) {
       console.error('Chin Chin order submission failed:', err);

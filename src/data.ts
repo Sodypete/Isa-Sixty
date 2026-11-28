@@ -1,7 +1,8 @@
 /**
  * Data file containing the structured menu for Isaiah Sixty Creations.
  */
-import { MenuItem, FoodCategory } from './types';
+import { MenuItem } from './types';
+import { CATEGORIES, BASE_MENU_ITEMS } from './menu-catalog';
 import afangSoupImg from './assets/images/Menu/Afang Soup.jpg';
 import bunsImg from './assets/images/Menu/Buns .jpg';
 import chickenImg from './assets/images/Menu/Chicken .jpg';
@@ -29,284 +30,38 @@ import chinChin700gImg from './assets/images/Menu/Chin 700g.jpeg';
 import chinChin1500gImg from './assets/images/Menu/Chin 1500g.jpeg';
 import chinChinAllSizesImg from './assets/images/Menu/Chin All 3.jpeg';
 
-// Export categories to preserve order and grouping in the UI
-export const CATEGORIES: { name: FoodCategory; icon: string; description: string }[] = [
-  {
-    name: 'Meats',
-    icon: 'Beef',
-    description: 'Seasoned meat and poultry dishes'
-  },
-  {
-    name: 'Rice',
-    icon: 'ChefHat',
-    description: 'West African rice favorites'
-  },
-  {
-    name: 'Soups',
-    icon: 'Soup',
-    description: 'Traditional homemade soups'
-  },
-  {
-    name: 'Small chops',
-    icon: 'Cookie',
-    description: 'Finger foods and party snacks'
-  },
-  {
-    name: 'Pastries',
-    icon: 'Croissant',
-    description: 'Fresh baked pies and rolls'
-  },
-  {
-    name: 'Sides',
-    icon: 'Utensils',
-    description: 'Side dishes to complete your meal'
-  },
-  {
-    name: 'Swallows',
-    icon: 'CircleDot',
-    description: 'Traditional swallows for soups'
-  }
-];
+export { CATEGORIES };
 
-// Complete menu item listings as detailed by the user
-export const MENU_ITEMS: MenuItem[] = [
-  // MEATS
-  {
-    id: 'meat-goat',
-    name: 'Goatmeat',
-    category: 'Meats',
-    unit: '2 litres',
-    price: 150.00,
-    description: 'Tender goat meat slow-cooked with peppers, onions, and spices.',
-    imageUrl: goatMeatImg
-  },
-  {
-    id: 'meat-chicken',
-    name: 'Chicken',
-    category: 'Meats',
-    unit: '1 doz',
-    price: 40.00,
-    description: 'Seasoned chicken pieces, grilled or fried.',
-    imageUrl: chickenImg
-  },
-  {
-    id: 'meat-turkey',
-    name: 'Turkey',
-    category: 'Meats',
-    unit: '1 doz',
-    price: 41.00,
-    description: 'Crispy seasoned turkey wings and drumettes.',
-    imageUrl: turkeyImg
-  },
-  {
-    id: 'meat-fish',
-    name: 'Fried Fish',
-    category: 'Meats',
-    unit: '1 doz',
-    price: 60.00,
-    description: 'Seasoned fish cutlets, fried until crispy on the outside.',
-    imageUrl: friedFishImg
-  },
+const MENU_IMAGE_MAP: Record<string, string> = {
+  'meat-goat': goatMeatImg,
+  'meat-chicken': chickenImg,
+  'meat-turkey': turkeyImg,
+  'meat-fish': friedFishImg,
+  'pastry-sausage-roll': sausageRollImg,
+  'pastry-buns': bunsImg,
+  'pastry-meat-pie': meatpieImg,
+  'pastry-chicken-pie': chickenPieImg,
+  'rice-fried': friedRiceImg,
+  'side-moinmoin': moinmoinImg,
+  'side-white-rice': whiteRiceImg,
+  'chops-chin-chin': chinChinImg,
+  'chops-spring-roll': springRollsImg,
+  'chops-samosa': samosaImg,
+  'chops-puff-puff': puffPuffImg,
+  'chops-peppered-chicken': pepperedChickenImg,
+  'chops-egg-roll': eggRollImg,
+  'soup-vegetable': vegetableSoupImg,
+  'soup-egusi': egusiSoupImg,
+  'soup-afang': afangSoupImg,
+  'swallow-eba': ebaImg,
+  'swallow-poundo': poundoYamImg
+};
 
-  // PASTRIES
-  {
-    id: 'pastry-sausage-roll',
-    name: 'Sausage Roll',
-    category: 'Pastries',
-    unit: '0.5 dozen',
-    price: 12.50,
-    description: 'Golden puff pastry filled with seasoned sausage meat.',
-    imageUrl: sausageRollImg
-  },
-  {
-    id: 'pastry-buns',
-    name: 'Buns',
-    category: 'Pastries',
-    unit: '1 dozen',
-    price: 15.00,
-    description: 'Sweet fried buns, crispy outside and soft inside.',
-    imageUrl: bunsImg
-  },
-  {
-    id: 'pastry-meat-pie',
-    name: 'Meat Pie',
-    category: 'Pastries',
-    unit: '0.5 dozen',
-    price: 25.00,
-    description: 'Flaky pastry filled with seasoned minced beef, potatoes, and carrots.',
-    imageUrl: meatpieImg
-  },
-  {
-    id: 'pastry-chicken-pie',
-    name: 'Chicken Pie',
-    category: 'Pastries',
-    unit: '0.5 dozen',
-    price: 30.00,
-    description: 'Flaky pastry filled with seasoned chicken and vegetables.',
-    imageUrl: chickenPieImg
-  },
-
-  // RICE
-  {
-    id: 'rice-jollof',
-    name: 'Jollof Rice',
-    category: 'Rice',
-    unit: '1 liter',
-    price: 60.00,
-    description: 'Classic smoky Jollof rice cooked in a seasoned tomato and pepper base.'
-  },
-  {
-    id: 'rice-fried',
-    name: 'Fried Rice',
-    category: 'Rice',
-    unit: '1 liter',
-    price: 80.00,
-    description: 'Rice stir-fried with mixed vegetables, liver, and chicken.',
-    imageUrl: friedRiceImg
-  },
-
-  // SIDES
-  {
-    id: 'side-moinmoin',
-    name: 'Moinmoin',
-    category: 'Sides',
-    unit: '1 dozen',
-    price: 36.00,
-    description: 'Steamed bean pudding made with peppers, onions, and boiled eggs.',
-    imageUrl: moinmoinImg
-  },
-  {
-    id: 'side-white-rice',
-    name: 'White Rice',
-    category: 'Sides',
-    unit: '1 tray',
-    price: 45.00,
-    isCustomPrice: true,
-    description: 'Fluffy steamed white rice, great with stews and soups.',
-    imageUrl: whiteRiceImg
-  },
-
-  // SMALL CHOPS
-  {
-    id: 'chops-chin-chin',
-    name: 'Chin Chin',
-    category: 'Small chops',
-    unit: '300g',
-    price: 17.50,
-    description: 'Crispy fried pastry snack seasoned with nutmeg and vanilla. Available in 300g, 700g, and 1500g.',
-    imageUrl: chinChinImg,
-    portions: [
-      { id: '300g', label: '300g', unit: '300g pouch', price: 17.50 },
-      { id: '700g', label: '700g', unit: '700g jar', price: 27.50 },
-      { id: '1500g', label: '1500g', unit: '1500g (1.5kg) tub', price: 48.50 }
-    ]
-  },
-  {
-    id: 'chops-spring-roll',
-    name: 'Spring Roll',
-    category: 'Small chops',
-    unit: '1 dozen',
-    price: 24.00,
-    description: 'Crispy fried rolls filled with seasoned vegetables and chicken.',
-    imageUrl: springRollsImg
-  },
-  {
-    id: 'chops-samosa',
-    name: 'Samosa',
-    category: 'Small chops',
-    unit: '1 dozen',
-    price: 24.00,
-    description: 'Crispy pastry triangles filled with spiced minced beef and onions.',
-    imageUrl: samosaImg
-  },
-  {
-    id: 'chops-puff-puff',
-    name: 'Puff-Puff',
-    category: 'Small chops',
-    unit: '1 tray (40 balls)',
-    price: 25.00,
-    description: 'Sweet, golden fried dough balls.',
-    imageUrl: puffPuffImg
-  },
-  {
-    id: 'chops-peppered-chicken',
-    name: 'Peppered Chicken',
-    category: 'Small chops',
-    unit: '1 dozen',
-    price: 30.00,
-    description: 'Fried chicken pieces tossed in spicy pepper sauce.',
-    imageUrl: pepperedChickenImg
-  },
-  {
-    id: 'chops-egg-roll',
-    name: 'Egg Roll',
-    category: 'Small chops',
-    unit: '1 dozen',
-    price: 36.00,
-    description: 'Fried dough roll with a whole boiled egg inside.',
-    imageUrl: eggRollImg
-  },
-
-  // SOUPS
-  {
-    id: 'soup-vegetable',
-    name: 'Vegetable Soup',
-    category: 'Soups',
-    unit: '2 litres',
-    price: 100.00,
-    description: 'Leafy vegetable soup cooked with meat, fish, and seasonings.',
-    imageUrl: vegetableSoupImg
-  },
-  {
-    id: 'soup-egusi',
-    name: 'Egusi Soup',
-    category: 'Soups',
-    unit: '2 litres',
-    price: 80.00,
-    description: 'Traditional soup made with ground melon seeds, spinach, and meat.',
-    imageUrl: egusiSoupImg
-  },
-  {
-    id: 'soup-afang',
-    name: 'Afang Soup',
-    category: 'Soups',
-    unit: '2 litres',
-    price: 90.00,
-    description: 'Hearty soup made with shredded afang leaves, spinach, and assorted meat.',
-    imageUrl: afangSoupImg
-  },
-
-  // SWALLOWS
-  {
-    id: 'swallow-eba',
-    name: 'Eba',
-    category: 'Swallows',
-    unit: '1 roll',
-    price: 6.00,
-    isCustomPrice: true,
-    description: 'Smooth swallow made from cassava flakes (garri).',
-    imageUrl: ebaImg
-  },
-  {
-    id: 'swallow-poundo',
-    name: 'Poundo Yam',
-    category: 'Swallows',
-    unit: '1 roll',
-    price: 8.00,
-    isCustomPrice: true,
-    description: 'Soft, smooth swallow made from yam flour.',
-    imageUrl: poundoYamImg
-  },
-  {
-    id: 'swallow-semo',
-    name: 'Semo',
-    category: 'Swallows',
-    unit: '1 roll',
-    price: 7.00,
-    isCustomPrice: true,
-    description: 'Smooth swallow made from semolina.'
-  }
-];
+// Complete menu item listings enriched with bundled dish photos
+export const MENU_ITEMS: MenuItem[] = BASE_MENU_ITEMS.map((item) => ({
+  ...item,
+  imageUrl: MENU_IMAGE_MAP[item.id]
+}));
 
 export interface ChinChinPictureItem {
   id: string;

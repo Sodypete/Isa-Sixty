@@ -11,8 +11,7 @@ import {
   DollarSign,
   Truck,
   ChevronLeft,
-  ChevronRight,
-  Info
+  ChevronRight
 } from 'lucide-react';
 import { MenuItem, CartItem } from '../types';
 import { CHIN_CHIN_SIZES_DATA, ChinChinSizeSpecification, ChinChinPictureItem } from '../data';
@@ -264,7 +263,7 @@ export const ChinChinSubpage: React.FC<ChinChinSubpageProps> = ({
       <div className="bg-amber-50 border-b border-amber-200 py-3 px-4">
         <div className="max-w-4xl mx-auto flex items-center justify-center gap-2.5 text-center text-xs sm:text-sm font-semibold text-amber-900">
           <Truck className="w-4 h-4 text-amber-800 shrink-0" />
-          <span>We ship nationwide, however only sizes above 700g are eligible.</span>
+          <span>Shipping available for select orders</span>
         </div>
       </div>
 
@@ -318,17 +317,14 @@ export const ChinChinSubpage: React.FC<ChinChinSubpageProps> = ({
 
                   <div className="flex items-center gap-1.5 text-[11px] text-gray-500 truncate">
                     <span>{size.servings}</span>
-                    <span>•</span>
-                    {isEligibleForShipping ? (
-                      <span className="text-emerald-700 font-medium inline-flex items-center gap-1">
-                        <Truck className="w-3 h-3 shrink-0" />
-                        <span>Ships nationwide</span>
-                      </span>
-                    ) : (
-                      <span className="text-amber-700 font-medium inline-flex items-center gap-1">
-                        <Info className="w-3 h-3 shrink-0" />
-                        <span>Local only</span>
-                      </span>
+                    {isEligibleForShipping && (
+                      <>
+                        <span>•</span>
+                        <span className="text-emerald-700 font-medium inline-flex items-center gap-1">
+                          <Truck className="w-3 h-3 shrink-0" />
+                          <span>Ships nationwide</span>
+                        </span>
+                      </>
                     )}
                   </div>
                 </div>
