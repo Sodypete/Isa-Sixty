@@ -3,14 +3,24 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getFirestore, doc, getDoc, setDoc, updateDoc, collection, getDocs, query, orderBy, limit } from "firebase/firestore";
-import firebaseConfig from "./firebase-applet-config.json" assert { type: "json" };
+import defaultFirebaseConfig from "./firebase-applet-config.json" assert { type: "json" };
 import { sendOrderEmails, getOrCreateSpreadsheet, appendOrderToSheet, createCalendarEvent } from "./src/google-api.ts";
 import { resolveCatalogItem, ResolvedCatalogItem } from "./src/menu-catalog.ts";
 
 /**
- * Initialize Firebase on the server-side using the same applet configuration.
- * This lets us securely query and persist Google Workspace credentials and order logs.
+ * Initialize Firebase on the server-side using the same applet configuration
+ * (with optional env overrides for external deployments such as Hostinger).
  */
+const firebaseConfig = {
+  ...defaultFirebaseConfig,
+  apiKey: process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || defaultFirebaseConfig.apiKey,
+  authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || process.env.FIREBASE_AUTH_DOMAIN || defaultFirebaseConfig.authDomain,
+  projectId: process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || defaultFirebaseConfig.projectId,
+  storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || process.env.FIREBASE_STORAGE_BUCKET || defaultFirebaseConfig.storageBucket,
+  messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || process.env.FIREBASE_MESSAGING_SENDER_ID || defaultFirebaseConfig.messagingSenderId,
+  appId: process.env.VITE_FIREBASE_APP_ID || process.env.FIREBASE_APP_ID || defaultFirebaseConfig.appId,
+};
+
 const firebaseApp = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 const db = getFirestore(firebaseApp);
 

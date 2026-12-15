@@ -4,7 +4,7 @@ import {
   ExternalLink, FileSpreadsheet, Calendar as CalendarIcon, 
   Mail, Lock, Database, ArrowLeft, ShieldCheck, ChevronDown, ChevronUp
 } from 'lucide-react';
-import { googleSignIn } from '../workspace';
+import { googleSignIn, activeFirebaseProjectId } from '../workspace';
 
 interface Order {
   id: string;
@@ -118,7 +118,19 @@ export default function AdminDashboard() {
       setNotice({ type: 'success', message: `Connected successfully to Google Workspace (${authResult.user.email})` });
     } catch (err: any) {
       console.error('Connection failed:', err);
-      setNotice({ type: 'error', message: err.message || 'Authentication failed.' });
+      const isUnauthorizedDomain =
+        err?.code === 'auth/unauthorized-domain' ||
+        (typeof err?.message === 'string' && err.message.includes('auth/unauthorized-domain'));
+
+      if (isUnauthorizedDomain) {
+        const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setNotice({
+          type: 'error',
+          message: `Domain "${currentHost}" is not authorized in Firebase Authentication. Add "${currentHost}" under Firebase Console → Authentication → Settings → Authorized domains for project "${activeFirebaseProjectId}", then retry.`
+        });
+      } else {
+        setNotice({ type: 'error', message: err.message || 'Authentication failed.' });
+      }
     } finally {
       setIsConnecting(false);
     }

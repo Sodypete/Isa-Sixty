@@ -8,10 +8,25 @@
 
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, User } from 'firebase/auth';
-import firebaseConfig from '../firebase-applet-config.json';
+import defaultFirebaseConfig from '../firebase-applet-config.json';
+
+const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env || {};
+
+// Allow self-hosted deployments (e.g. Hostinger) to point to their own Firebase project via VITE_FIREBASE_* env vars
+const resolvedFirebaseConfig = {
+  ...defaultFirebaseConfig,
+  apiKey: viteEnv.VITE_FIREBASE_API_KEY || defaultFirebaseConfig.apiKey,
+  authDomain: viteEnv.VITE_FIREBASE_AUTH_DOMAIN || defaultFirebaseConfig.authDomain,
+  projectId: viteEnv.VITE_FIREBASE_PROJECT_ID || defaultFirebaseConfig.projectId,
+  storageBucket: viteEnv.VITE_FIREBASE_STORAGE_BUCKET || defaultFirebaseConfig.storageBucket,
+  messagingSenderId: viteEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || defaultFirebaseConfig.messagingSenderId,
+  appId: viteEnv.VITE_FIREBASE_APP_ID || defaultFirebaseConfig.appId,
+};
+
+export const activeFirebaseProjectId = resolvedFirebaseConfig.projectId;
 
 // Initialize Firebase App only once to avoid duplication errors
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
+const app = getApps().length === 0 ? initializeApp(resolvedFirebaseConfig) : getApp();
 const auth = getAuth(app);
 
 // Setup the Google Auth Provider with specific Workspace scopes
