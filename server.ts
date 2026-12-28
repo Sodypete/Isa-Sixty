@@ -536,63 +536,17 @@ async function startServer() {
 
   // --- ADMIN AUTHENTICATION ROUTES ---
 
-  // Public check so Admin UI knows whether first-run password setup is needed (returns no secrets or order data)
-  app.get("/api/admin/auth-state", async (req, res) => {
-    const envPassword = getEnvAdminPassword();
-    if (envPassword) {
-      return res.json({ requiresSetup: false, envPasswordConfigured: true });
-    }
-    const existingHash = await getClaimedAdminPasswordHash();
-    res.json({ requiresSetup: !existingHash, envPasswordConfigured: false });
+  // Public check confirming admin auth endpoint is online (returns no secrets or order data)
+  app.get("/api/admin/auth-state", (_req, res) => {
+    res.json({ configured: Boolean(getEnvAdminPassword()) });
   });
 
-  // One-time first-run password claim route (locked permanently once claimed or when ADMIN_PASSWORD env var is set)
-  app.post("/api/admin/setup-password", async (req, res) => {
-    try {
-      const clientIp = getClientIp(req);
-      const limitCheck = adminLoginLimiter.check(`setup:${clientIp}`);
-      if (!limitCheck.allowed) {
-        res.setHeader("Retry-After", String(limitCheck.retryAfterSec));
-        const waitMins = Math.max(1, Math.ceil(limitCheck.retryAfterSec / 60));
-        return res.status(429).json({
-          error: `Too many setup attempts. Please wait ${waitMins} minute${waitMins === 1 ? "" : "s"} before trying again.`,
-        });
-      }
-      adminLoginLimiter.record(`setup:${clientIp}`);
-
-      if (getEnvAdminPassword()) {
-        return res.status(403).json({ error: "Admin password is already managed by server environment variables." });
-      }
-      const existingHash = await getClaimedAdminPasswordHash();
-      if (existingHash) {
-        return res.status(403).json({ error: "Admin password has already been claimed. Please sign in." });
-      }
-      const password = typeof req.body?.password === "string" ? req.body.password : "";
-      if (password.length < 8 || password.length > 128) {
-        return res.status(400).json({ error: "Password must be between 8 and 128 characters." });
-      }
-
-      const passwordHash = hashPasswordScrypt(password);
-      memAdminPasswordHash = passwordHash;
-      try {
-        await runFirestoreOp(
-          () => setDoc(doc(db, "settings", "admin_auth"), { passwordHash, createdAt: Date.now() }, { merge: true }),
-          1500,
-          true
-        );
-      } catch {
-        // Stored in memory when Firestore is unprovisioned
-      }
-
-      adminLoginLimiter.reset(`setup:${clientIp}`);
-      const token = signAdminToken();
-      res.json({ status: "ok", token });
-    } catch (err: any) {
-      res.status(500).json({ error: err.message || "Failed to initialize admin password." });
-    }
+  // Public password setup is disabled; ADMIN_PASSWORD must be configured on the hosting server
+  app.post("/api/admin/setup-password", (_req, res) => {
+    return res.status(403).json({ error: "Admin sign-in is managed on the server." });
   });
 
-  // Admin password sign-in (works on any domain without Firebase authorized-domain restrictions)
+  // Admin password sign-in (strictly validated against server-configured ADMIN_PASSWORD)
   app.post("/api/admin/login", async (req, res) => {
     try {
       const clientIp = getClientIp(req);
@@ -611,26 +565,11 @@ async function startServer() {
       }
 
       const envPassword = getEnvAdminPassword();
-      if (envPassword) {
-        if (!timingSafeStringEqual(password, envPassword)) {
-          const rec = adminLoginLimiter.record(`login:${clientIp}`);
-          if (rec.locked) {
-            res.setHeader("Retry-After", String(rec.retryAfterSec));
-            return res.status(429).json({
-              error: "Too many failed login attempts. Your IP is temporarily locked for 15 minutes.",
-            });
-          }
-          return res.status(401).json({ error: "Incorrect admin password." });
-        }
-        adminLoginLimiter.reset(`login:${clientIp}`);
-        return res.json({ status: "ok", token: signAdminToken() });
+      if (!envPassword) {
+        return res.status(503).json({ error: "Admin sign-in is not configured on this server." });
       }
 
-      const storedHash = await getClaimedAdminPasswordHash();
-      if (!storedHash) {
-        return res.status(409).json({ error: "Admin password has not been set up yet. Please complete first-run setup." });
-      }
-      if (!verifyPasswordScrypt(password, storedHash)) {
+      if (!timingSafeStringEqual(password, envPassword)) {
         const rec = adminLoginLimiter.record(`login:${clientIp}`);
         if (rec.locked) {
           res.setHeader("Retry-After", String(rec.retryAfterSec));
@@ -642,7 +581,7 @@ async function startServer() {
       }
 
       adminLoginLimiter.reset(`login:${clientIp}`);
-      res.json({ status: "ok", token: signAdminToken() });
+      return res.json({ status: "ok", token: signAdminToken() });
     } catch (err: any) {
       res.status(500).json({ error: err.message || "Login failed." });
     }
@@ -679,9 +618,6 @@ async function startServer() {
       connected: webhook.configured || oauthConnected,
       permanent: webhook.configured,
       webhookConfigured: webhook.configured,
-      webhookUrlValid: webhook.urlValid,
-      webhookHasSecret: webhook.hasSecret,
-      webhookConfigError: webhook.configError,
       webhookAccount: memSettings.webhookAccount || (webhook.configured ? "isaiahsixtycreations@gmail.com" : null),
       webhookLastCheckedAt: memSettings.webhookLastCheckedAt,
       remainingDailyEmails: memSettings.remainingDailyEmails,
