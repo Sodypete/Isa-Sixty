@@ -23,6 +23,14 @@ const encodeBase64Url = (str: string): string => {
  * - One email to the customer with order receipt details
  * - One email to the owner (isaiahsixtycreations@gmail.com) with instructions and details
  */
+const escapeHtml = (value: unknown): string =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 export const sendOrderEmails = async (
   accessToken: string,
   orderDetails: {
@@ -50,11 +58,20 @@ export const sendOrderEmails = async (
       ? '80% DEPOSIT PAID (Balance due)'
       : 'PENDING PAYMENT';
 
+  const safeId = escapeHtml(orderDetails.id);
+  const safeName = escapeHtml(orderDetails.customerName);
+  const safeEmail = escapeHtml(orderDetails.customerEmail);
+  const safePhone = escapeHtml(orderDetails.customerPhone);
+  const safeOrderType = escapeHtml(orderDetails.orderType.toUpperCase());
+  const safeEventDate = escapeHtml(orderDetails.eventDate);
+  const safeEventTime = escapeHtml(orderDetails.eventTime);
+  const safeItemsText = escapeHtml(orderDetails.itemsText);
+
   const deliveryAddressHtml = orderDetails.deliveryAddress
-    ? `<p style="margin: 4px 0;"><b>Delivery Address:</b> ${orderDetails.deliveryAddress}</p>`
+    ? `<p style="margin: 4px 0;"><b>Delivery Address:</b> ${escapeHtml(orderDetails.deliveryAddress)}</p>`
     : '';
   const interacRefHtml = orderDetails.interacRefNumber
-    ? `<p style="margin: 4px 0; font-size: 13px;"><b>Interac Ref Number:</b> ${orderDetails.interacRefNumber}</p>`
+    ? `<p style="margin: 4px 0; font-size: 13px;"><b>Interac Ref Number:</b> ${escapeHtml(orderDetails.interacRefNumber)}</p>`
     : '';
 
   // 1. Customer Receipt Email Content
@@ -66,16 +83,16 @@ export const sendOrderEmails = async (
       <p style="font-size: 14px; line-height: 1.5;">Your order has been received and logged to our system. Details below:</p>
       
       <div style="background-color: #fdfbf7; border: 1px solid #f5efeb; padding: 15px; border-radius: 8px; margin: 15px 0;">
-        <h3 style="margin-top: 0; color: #4B2F1D; font-size: 15px;">Order Summary [${orderDetails.id}]</h3>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Name:</b> ${orderDetails.customerName}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Contact Phone:</b> ${orderDetails.customerPhone}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Fulfillment:</b> ${orderDetails.orderType.toUpperCase()}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Date & Time:</b> ${orderDetails.eventDate} @ ${orderDetails.eventTime}</p>
+        <h3 style="margin-top: 0; color: #4B2F1D; font-size: 15px;">Order Summary [${safeId}]</h3>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Name:</b> ${safeName}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Contact Phone:</b> ${safePhone}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Fulfillment:</b> ${safeOrderType}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Date & Time:</b> ${safeEventDate} @ ${safeEventTime}</p>
         ${deliveryAddressHtml}
         ${interacRefHtml}
         
         <h4 style="border-top: 1px dashed #eaeaea; padding-top: 10px; margin-bottom: 8px; color: #4B2F1D; font-size: 13px;">Ordered Items:</h4>
-        <pre style="font-family: monospace; font-size: 12px; white-space: pre-wrap; background: #fff; padding: 10px; border-radius: 4px; border: 1px solid #eaeaea; margin: 0;">${orderDetails.itemsText}</pre>
+        <pre style="font-family: monospace; font-size: 12px; white-space: pre-wrap; background: #fff; padding: 10px; border-radius: 4px; border: 1px solid #eaeaea; margin: 0;">${safeItemsText}</pre>
         
         <div style="border-top: 1px dashed #eaeaea; padding-top: 10px; margin-top: 15px;">
           ${orderDetails.billingHtml}
@@ -99,11 +116,11 @@ export const sendOrderEmails = async (
   // 2. Owner Alert Email Content
   const ownerSubject = `[Catering Order] ${orderDetails.id} - ${orderDetails.customerName}`;
   const formattedSpecialInstructions = orderDetails.specialInstructions 
-    ? `<p style="color: #991b1b; background-color: #fef2f2; border: 1px solid #fca5a5; padding: 12px; border-radius: 6px; font-size: 14px;"><b>SPECIAL INSTRUCTIONS: ${orderDetails.specialInstructions.toUpperCase()}</b></p>`
+    ? `<p style="color: #991b1b; background-color: #fef2f2; border: 1px solid #fca5a5; padding: 12px; border-radius: 6px; font-size: 14px;"><b>SPECIAL INSTRUCTIONS: ${escapeHtml(orderDetails.specialInstructions.toUpperCase())}</b></p>`
     : '<p style="color: #6b7280; font-size: 13px;">No special instructions specified.</p>';
 
   const chicagoPickupOwnerHtml = orderDetails.isChicagoLocalPickup
-    ? `<p style="color: #92400e; background-color: #fef3c7; border: 1px solid #f59e0b; padding: 10px 12px; border-radius: 6px; font-size: 13px; margin: 10px 0;"><b>BACKEND SHIPPING LOGIC (CHICAGO LOCAL PICKUP):</b> ${orderDetails.pickupAddressNote || 'Shipping location is Chicago — all pickups are local and the address will be sent when the order is confirmed.'}</p>`
+    ? `<p style="color: #92400e; background-color: #fef3c7; border: 1px solid #f59e0b; padding: 10px 12px; border-radius: 6px; font-size: 13px; margin: 10px 0;"><b>BACKEND SHIPPING LOGIC (CHICAGO LOCAL PICKUP):</b> ${escapeHtml(orderDetails.pickupAddressNote || 'Shipping location is Chicago — all pickups are local and the address will be sent when the order is confirmed.')}</p>`
     : '';
 
   const ownerBodyHtml = `
@@ -112,17 +129,17 @@ export const sendOrderEmails = async (
       <p style="font-size: 14px;">A new catering event has been booked. Details below:</p>
       ${chicagoPickupOwnerHtml}
       <div style="background-color: #f9fafb; border: 1px solid #e5e7eb; padding: 15px; border-radius: 8px; margin: 15px 0;">
-        <p style="margin: 4px 0; font-size: 13px;"><b>Order ID:</b> ${orderDetails.id}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Name:</b> ${orderDetails.customerName}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Email:</b> ${orderDetails.customerEmail}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Phone:</b> ${orderDetails.customerPhone}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Fulfillment:</b> ${orderDetails.orderType.toUpperCase()}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Order Date & Time:</b> <b>${orderDetails.eventDate} @ ${orderDetails.eventTime}</b></p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Order ID:</b> ${safeId}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Name:</b> ${safeName}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Email:</b> ${safeEmail}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Phone:</b> ${safePhone}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Fulfillment:</b> ${safeOrderType}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Order Date & Time:</b> <b>${safeEventDate} @ ${safeEventTime}</b></p>
         ${deliveryAddressHtml}
         ${interacRefHtml}
         
         <h4 style="border-top: 1px dashed #e5e7eb; padding-top: 10px; margin-bottom: 8px;">Ordered Items:</h4>
-        <pre style="font-family: monospace; font-size: 12px; white-space: pre-wrap; background: #fff; padding: 10px; border: 1px solid #e5e7eb; margin: 0;">${orderDetails.itemsText}</pre>
+        <pre style="font-family: monospace; font-size: 12px; white-space: pre-wrap; background: #fff; padding: 10px; border: 1px solid #e5e7eb; margin: 0;">${safeItemsText}</pre>
         
         <div style="border-top: 1px dashed #e5e7eb; padding-top: 10px; margin-top: 15px;">
           ${orderDetails.billingHtml}

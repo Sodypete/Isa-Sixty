@@ -1,5 +1,7 @@
 import express from "express";
 import path from "path";
+import crypto from "crypto";
+import "dotenv/config";
 import { createServer as createViteServer } from "vite";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getFirestore, doc, getDoc, setDoc, updateDoc, collection, getDocs, query, orderBy, limit } from "firebase/firestore";
@@ -24,20 +26,116 @@ const firebaseConfig = {
 const firebaseApp = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 const db = getFirestore(firebaseApp);
 
+// Session signing key (uses env secret when provided, or strong ephemeral 32-byte key)
+const SESSION_SIGNING_KEY = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+const ADMIN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const hashA = crypto.createHash("sha256").update(a).digest();
+  const hashB = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function hashPasswordScrypt(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyPasswordScrypt(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(":");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, salt, expectedHex] = parts;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, "hex");
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function signAdminToken(): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      role: "admin",
+      iat: Date.now(),
+      exp: Date.now() + ADMIN_SESSION_TTL_MS,
+      jti: crypto.randomBytes(8).toString("hex"),
+    })
+  ).toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", SESSION_SIGNING_KEY)
+    .update(payload)
+    .digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+function verifyAdminToken(token: string): boolean {
+  if (!token || typeof token !== "string") return false;
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac("sha256", SESSION_SIGNING_KEY)
+    .update(payload)
+    .digest("base64url");
+  if (!timingSafeStringEqual(sig, expectedSig)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return parsed?.role === "admin" && typeof parsed?.exp === "number" && Date.now() < parsed.exp;
+  } catch {
+    return false;
+  }
+}
+
+function parseAndValidateAppsScriptUrl(rawUrl: string | undefined): { valid: boolean; url?: string; error?: string } {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) {
+    return { valid: false, error: "APPS_SCRIPT_WEBHOOK_URL is not configured." };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, error: "APPS_SCRIPT_WEBHOOK_URL is not a valid URL." };
+  }
+  if (parsed.protocol !== "https:") {
+    return { valid: false, error: "APPS_SCRIPT_WEBHOOK_URL must use HTTPS." };
+  }
+  const allowedHosts = new Set(["script.google.com", "script.googleusercontent.com"]);
+  if (!allowedHosts.has(parsed.hostname.toLowerCase())) {
+    return { valid: false, error: "APPS_SCRIPT_WEBHOOK_URL must point to script.google.com." };
+  }
+  if (!parsed.pathname.startsWith("/macros/s/")) {
+    return { valid: false, error: "APPS_SCRIPT_WEBHOOK_URL must be a deployed Google Apps Script Web App (/macros/s/.../exec)." };
+  }
+  return { valid: true, url: parsed.toString() };
+}
+
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   // Support parsing JSON body requests (order submissions and admin settings)
-  app.use(express.json());
+  app.use(express.json({ limit: "1mb" }));
 
   // In-memory fallback stores if Firestore is not provisioned
-  let memSettings: { accessToken: string | null; email: string | null; expiresAt: number | null; spreadsheetId: string | null } = {
+  let memSettings: {
+    accessToken: string | null;
+    email: string | null;
+    expiresAt: number | null;
+    spreadsheetId: string | null;
+    webhookAccount: string | null;
+    webhookLastCheckedAt: number | null;
+    remainingDailyEmails: number | null;
+  } = {
     accessToken: null,
     email: null,
     expiresAt: null,
-    spreadsheetId: null
+    spreadsheetId: null,
+    webhookAccount: null,
+    webhookLastCheckedAt: null,
+    remainingDailyEmails: null,
   };
+  let memAdminPasswordHash: string | null = null;
   const memOrders: any[] = [];
 
   // Circuit-breaker for Firestore when unprovisioned/unreachable in Node.js:
@@ -90,8 +188,127 @@ async function startServer() {
     }
   }
 
+  async function getClaimedAdminPasswordHash(): Promise<string | null> {
+    if (memAdminPasswordHash) return memAdminPasswordHash;
+    try {
+      const snap = await runFirestoreOp(() => getDoc(doc(db, "settings", "admin_auth")));
+      if (snap.exists() && typeof snap.data()?.passwordHash === "string") {
+        memAdminPasswordHash = snap.data().passwordHash;
+        return memAdminPasswordHash;
+      }
+    } catch {
+      // Firestore unavailable; rely on memory
+    }
+    return null;
+  }
+
+  function getEnvAdminPassword(): string {
+    return (process.env.ADMIN_PASSWORD || "").trim();
+  }
+
+  function requireAdminAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
+    const authHeader = req.headers.authorization || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!verifyAdminToken(token)) {
+      return res.status(401).json({ error: "Admin authentication required. Please sign in." });
+    }
+    next();
+  }
+
+  function getWebhookConfigStatus() {
+    const urlCheck = parseAndValidateAppsScriptUrl(process.env.APPS_SCRIPT_WEBHOOK_URL);
+    const hasSecret = Boolean((process.env.APPS_SCRIPT_WEBHOOK_SECRET || "").trim());
+    return {
+      urlValid: urlCheck.valid,
+      hasSecret,
+      configured: urlCheck.valid && hasSecret,
+      configError: !urlCheck.valid
+        ? urlCheck.error
+        : !hasSecret
+          ? "APPS_SCRIPT_WEBHOOK_SECRET is not configured."
+          : null,
+    };
+  }
+
   /**
-   * Helper function to check and retrieve the Google Access Token from Firestore (with memory fallback).
+   * Calls the permanent Google Apps Script Web App webhook (Plan 1: $0/month, never expires).
+   * Handles Google Apps Script's standard POST -> 302 -> GET JSON response flow.
+   */
+  async function callAppsScriptWebhook(payload: Record<string, any>): Promise<any> {
+    const urlCheck = parseAndValidateAppsScriptUrl(process.env.APPS_SCRIPT_WEBHOOK_URL);
+    if (!urlCheck.valid || !urlCheck.url) {
+      throw new Error(urlCheck.error || "Apps Script webhook URL is not configured.");
+    }
+    const secret = (process.env.APPS_SCRIPT_WEBHOOK_SECRET || "").trim();
+    if (!secret) {
+      throw new Error("APPS_SCRIPT_WEBHOOK_SECRET is not configured on the server.");
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+
+    try {
+      const response = await fetch(urlCheck.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain;charset=utf-8",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ ...payload, secret }),
+        redirect: "follow",
+        signal: controller.signal,
+      });
+
+      const rawText = await response.text();
+      let data: any;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        if (rawText.includes("accounts.google.com") || rawText.trim().startsWith("<!DOCTYPE") || rawText.trim().startsWith("<html")) {
+          throw new Error(
+            "Google Apps Script returned an HTML page instead of JSON. In Apps Script Deploy -> Manage deployments, verify 'Execute as: Me' and 'Who has access: Anyone'."
+          );
+        }
+        throw new Error(`Unexpected response from Apps Script webhook (HTTP ${response.status}).`);
+      }
+
+      if (!response.ok || !data?.ok) {
+        throw new Error(data?.error || `Apps Script webhook failed (HTTP ${response.status}).`);
+      }
+
+      if (typeof data.spreadsheetId === "string" && data.spreadsheetId) {
+        memSettings.spreadsheetId = data.spreadsheetId;
+        try {
+          await runFirestoreOp(
+            () => setDoc(doc(db, "settings", "google_workspace"), { spreadsheetId: data.spreadsheetId }, { merge: true }),
+            1500,
+            true
+          );
+        } catch {
+          // Fallback kept in memory
+        }
+      }
+      if (typeof data.account === "string" && data.account) {
+        memSettings.webhookAccount = data.account;
+      }
+      if (typeof data.remainingDailyEmails === "number") {
+        memSettings.remainingDailyEmails = data.remainingDailyEmails;
+      }
+      memSettings.webhookLastCheckedAt = Date.now();
+
+      return data;
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        throw new Error("Apps Script webhook request timed out after 15 seconds.");
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  /**
+   * Helper function to check and retrieve the legacy Google OAuth Access Token (fallback only when webhook is unset).
    */
   async function getGoogleToken() {
     if (memSettings.accessToken && memSettings.expiresAt) {
@@ -122,28 +339,25 @@ async function startServer() {
         email: data.email,
         spreadsheetId: data.spreadsheetId || null
       };
-    } catch (e) {
+    } catch {
       return null;
     }
   }
 
   /**
-   * Helper function to execute the Google Workspace synchronization flow.
-   * Books event to Sheets, records to Calendar, and emails via Gmail.
+   * Legacy OAuth Workspace synchronization helper (used only when Apps Script webhook is not configured).
    */
   async function syncOrderToWorkspace(accessToken: string, orderDetails: any, cachedSpreadsheetId: string | null) {
-    // A. Resolve or create the Google Spreadsheet
     const sheetId = await getOrCreateSpreadsheet(accessToken, cachedSpreadsheetId, async (newId) => {
       memSettings.spreadsheetId = newId;
       try {
         const docRef = doc(db, "settings", "google_workspace");
         await runFirestoreOp(() => setDoc(docRef, { spreadsheetId: newId }, { merge: true }), 1500, true);
-      } catch (e) {
+      } catch {
         // Fallback handled
       }
     });
 
-    // B. Append order details to Sheet
     await appendOrderToSheet(accessToken, sheetId, {
       id: orderDetails.id,
       categories: orderDetails.categories || "",
@@ -157,7 +371,6 @@ async function startServer() {
       orderTime: orderDetails.orderTime || ""
     });
 
-    // C. Book Event on Google Calendar
     await createCalendarEvent(accessToken, {
       id: orderDetails.id,
       customerName: orderDetails.customerName,
@@ -172,59 +385,193 @@ async function startServer() {
       pickupAddressNote: orderDetails.pickupAddressNote
     });
 
-    // D. Dispatch customer receipt & owner notice via Gmail
     await sendOrderEmails(accessToken, orderDetails);
   }
 
-  // API Route: Checks active Owner Google Connection Status
-  app.get("/api/admin/status", async (req, res) => {
+  /**
+   * Unified Order Sync Dispatcher:
+   * 1) Prefers Plan 1 Permanent Google Apps Script Webhook ($0/month, never expires)
+   * 2) Falls back to legacy 1-hour OAuth token only if webhook env vars are not set
+   */
+  async function dispatchOrderSync(orderData: any): Promise<{ mode: "apps_script" | "oauth"; spreadsheetId?: string }> {
+    const webhookStatus = getWebhookConfigStatus();
+    if (webhookStatus.configured) {
+      const result = await callAppsScriptWebhook({
+        action: "syncOrder",
+        order: orderData,
+      });
+      return { mode: "apps_script", spreadsheetId: result.spreadsheetId };
+    }
+
+    const tokenInfo = await getGoogleToken();
+    if (tokenInfo) {
+      await syncOrderToWorkspace(tokenInfo.accessToken, orderData, tokenInfo.spreadsheetId);
+      return { mode: "oauth", spreadsheetId: memSettings.spreadsheetId || tokenInfo.spreadsheetId || undefined };
+    }
+
+    throw new Error(
+      "Permanent Google Apps Script webhook is not configured yet (set APPS_SCRIPT_WEBHOOK_URL and APPS_SCRIPT_WEBHOOK_SECRET in your server environment)."
+    );
+  }
+
+  // --- ADMIN AUTHENTICATION ROUTES ---
+
+  // Public check so Admin UI knows whether first-run password setup is needed (returns no secrets or order data)
+  app.get("/api/admin/auth-state", async (req, res) => {
+    const envPassword = getEnvAdminPassword();
+    if (envPassword) {
+      return res.json({ requiresSetup: false, envPasswordConfigured: true });
+    }
+    const existingHash = await getClaimedAdminPasswordHash();
+    res.json({ requiresSetup: !existingHash, envPasswordConfigured: false });
+  });
+
+  // One-time first-run password claim route (locked permanently once claimed or when ADMIN_PASSWORD env var is set)
+  app.post("/api/admin/setup-password", async (req, res) => {
     try {
-      const docRef = doc(db, "settings", "google_workspace");
-      const docSnap = await runFirestoreOp(() => getDoc(docRef));
-      if (!docSnap.exists()) {
-        return res.json({ 
-          connected: !!(memSettings.accessToken && memSettings.expiresAt && Date.now() < memSettings.expiresAt), 
-          email: memSettings.email || null, 
-          expiresAt: memSettings.expiresAt || null, 
-          spreadsheetId: memSettings.spreadsheetId || null 
-        });
+      if (getEnvAdminPassword()) {
+        return res.status(403).json({ error: "Admin password is already managed by server environment variables." });
       }
-      const data = docSnap.data();
-      const connected = data.accessToken && data.expiresAt && Date.now() < data.expiresAt;
-      res.json({
-        connected: !!connected,
-        email: data.email || null,
-        expiresAt: data.expiresAt || null,
-        spreadsheetId: data.spreadsheetId || null
-      });
-    } catch (error: any) {
-      res.json({ 
-        connected: !!(memSettings.accessToken && memSettings.expiresAt && Date.now() < memSettings.expiresAt), 
-        email: memSettings.email || null, 
-        expiresAt: memSettings.expiresAt || null, 
-        spreadsheetId: memSettings.spreadsheetId || null 
-      });
+      const existingHash = await getClaimedAdminPasswordHash();
+      if (existingHash) {
+        return res.status(403).json({ error: "Admin password has already been claimed. Please sign in." });
+      }
+      const password = typeof req.body?.password === "string" ? req.body.password : "";
+      if (password.length < 8 || password.length > 128) {
+        return res.status(400).json({ error: "Password must be between 8 and 128 characters." });
+      }
+
+      const passwordHash = hashPasswordScrypt(password);
+      memAdminPasswordHash = passwordHash;
+      try {
+        await runFirestoreOp(
+          () => setDoc(doc(db, "settings", "admin_auth"), { passwordHash, createdAt: Date.now() }, { merge: true }),
+          1500,
+          true
+        );
+      } catch {
+        // Stored in memory when Firestore is unprovisioned
+      }
+
+      const token = signAdminToken();
+      res.json({ status: "ok", token });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || "Failed to initialize admin password." });
     }
   });
 
-  // API Route: Saves Google Access Token securely to Firestore from Owner Sign-In
-  app.post("/api/admin/save-token", async (req, res) => {
+  // Admin password sign-in (works on any domain without Firebase authorized-domain restrictions)
+  app.post("/api/admin/login", async (req, res) => {
+    try {
+      const password = typeof req.body?.password === "string" ? req.body.password : "";
+      if (!password) {
+        return res.status(400).json({ error: "Password is required." });
+      }
+
+      const envPassword = getEnvAdminPassword();
+      if (envPassword) {
+        if (!timingSafeStringEqual(password, envPassword)) {
+          return res.status(401).json({ error: "Incorrect admin password." });
+        }
+        return res.json({ status: "ok", token: signAdminToken() });
+      }
+
+      const storedHash = await getClaimedAdminPasswordHash();
+      if (!storedHash) {
+        return res.status(409).json({ error: "Admin password has not been set up yet. Please complete first-run setup." });
+      }
+      if (!verifyPasswordScrypt(password, storedHash)) {
+        return res.status(401).json({ error: "Incorrect admin password." });
+      }
+
+      res.json({ status: "ok", token: signAdminToken() });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || "Login failed." });
+    }
+  });
+
+  // API Route: Checks active sync connection status (Apps Script Webhook primary, legacy OAuth fallback)
+  app.get("/api/admin/status", requireAdminAuth, async (req, res) => {
+    const webhook = getWebhookConfigStatus();
+    let oauthConnected = !!(memSettings.accessToken && memSettings.expiresAt && Date.now() < memSettings.expiresAt);
+    let oauthEmail = memSettings.email || null;
+    let oauthExpiresAt = memSettings.expiresAt || null;
+    let spreadsheetId = memSettings.spreadsheetId || null;
+
+    try {
+      const docRef = doc(db, "settings", "google_workspace");
+      const docSnap = await runFirestoreOp(() => getDoc(docRef));
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        if (data.accessToken && data.expiresAt && Date.now() < data.expiresAt) {
+          oauthConnected = true;
+          oauthEmail = data.email || oauthEmail;
+          oauthExpiresAt = data.expiresAt || oauthExpiresAt;
+        }
+        if (data.spreadsheetId) {
+          spreadsheetId = data.spreadsheetId;
+        }
+      }
+    } catch {
+      // Fallback to in-memory status
+    }
+
+    res.json({
+      mode: webhook.configured ? "apps_script" : oauthConnected ? "oauth" : "none",
+      connected: webhook.configured || oauthConnected,
+      permanent: webhook.configured,
+      webhookConfigured: webhook.configured,
+      webhookUrlValid: webhook.urlValid,
+      webhookHasSecret: webhook.hasSecret,
+      webhookConfigError: webhook.configError,
+      webhookAccount: memSettings.webhookAccount || (webhook.configured ? "isaiahsixtycreations@gmail.com" : null),
+      webhookLastCheckedAt: memSettings.webhookLastCheckedAt,
+      remainingDailyEmails: memSettings.remainingDailyEmails,
+      email: webhook.configured ? (memSettings.webhookAccount || "isaiahsixtycreations@gmail.com") : oauthEmail,
+      expiresAt: webhook.configured ? null : oauthExpiresAt,
+      spreadsheetId,
+    });
+  });
+
+  // API Route: Tests the permanent Google Apps Script Webhook connection end-to-end without creating an order
+  app.post("/api/admin/test-webhook", requireAdminAuth, async (req, res) => {
+    try {
+      const result = await callAppsScriptWebhook({ action: "ping" });
+      res.json({
+        ok: true,
+        account: result.account || "isaiahsixtycreations@gmail.com",
+        spreadsheetId: result.spreadsheetId || null,
+        spreadsheetUrl: result.spreadsheetUrl || null,
+        remainingDailyEmails: typeof result.remainingDailyEmails === "number" ? result.remainingDailyEmails : null,
+      });
+    } catch (error: any) {
+      res.status(400).json({ ok: false, error: error.message || "Webhook connection test failed." });
+    }
+  });
+
+  // API Route: Saves legacy Google OAuth Access Token (kept as optional fallback)
+  app.post("/api/admin/save-token", requireAdminAuth, async (req, res) => {
     try {
       const { accessToken, email, expiresAt } = req.body;
+      if (typeof accessToken !== "string" || !accessToken.trim()) {
+        return res.status(400).json({ error: "Invalid access token." });
+      }
       memSettings.accessToken = accessToken;
-      memSettings.email = email;
-      memSettings.expiresAt = expiresAt;
-      if (req.body.spreadsheetId) memSettings.spreadsheetId = req.body.spreadsheetId;
+      memSettings.email = typeof email === "string" ? email : null;
+      memSettings.expiresAt = typeof expiresAt === "number" ? expiresAt : Date.now() + 3500 * 1000;
+      if (typeof req.body.spreadsheetId === "string" && req.body.spreadsheetId) {
+        memSettings.spreadsheetId = req.body.spreadsheetId;
+      }
 
       try {
         const docRef = doc(db, "settings", "google_workspace");
         await runFirestoreOp(() => setDoc(docRef, {
-          accessToken,
-          email,
-          expiresAt,
-          spreadsheetId: req.body.spreadsheetId || null
+          accessToken: memSettings.accessToken,
+          email: memSettings.email,
+          expiresAt: memSettings.expiresAt,
+          spreadsheetId: memSettings.spreadsheetId || null
         }, { merge: true }), 1500, true);
-      } catch (e) {
+      } catch {
         // Fallback stored in memory
       }
       res.json({ status: "ok" });
@@ -233,8 +580,8 @@ async function startServer() {
     }
   });
 
-  // API Route: Disconnects the linked Workspace Google connection
-  app.post("/api/admin/disconnect", async (req, res) => {
+  // API Route: Disconnects legacy OAuth token
+  app.post("/api/admin/disconnect", requireAdminAuth, async (req, res) => {
     try {
       memSettings.accessToken = null;
       memSettings.email = null;
@@ -247,7 +594,7 @@ async function startServer() {
           email: null,
           expiresAt: null
         }, { merge: true }), 1500, true);
-      } catch (e) {
+      } catch {
         // Fallback updated
       }
       res.json({ status: "ok" });
@@ -257,7 +604,7 @@ async function startServer() {
   });
 
   // API Route: Returns recent 50 order logs and their sync status
-  app.get("/api/admin/orders", async (req, res) => {
+  app.get("/api/admin/orders", requireAdminAuth, async (req, res) => {
     try {
       const ordersRef = collection(db, "orders");
       const q = query(ordersRef, orderBy("createdAt", "desc"), limit(50));
@@ -267,17 +614,20 @@ async function startServer() {
         orders.push(docSnap.data());
       });
       res.json({ orders });
-    } catch (error: any) {
+    } catch {
       // Fallback to in-memory orders if Firestore is not provisioned or index missing
       const sorted = [...memOrders].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       res.json({ orders: sorted.slice(0, 50) });
     }
   });
 
-  // API Route: Allows owner to manually re-sync failed orders
-  app.post("/api/admin/sync-order", async (req, res) => {
+  // API Route: Allows owner to manually re-sync pending/failed orders
+  app.post("/api/admin/sync-order", requireAdminAuth, async (req, res) => {
     try {
-      const { orderId } = req.body;
+      const orderId = typeof req.body?.orderId === "string" ? req.body.orderId.trim() : "";
+      if (!orderId) {
+        return res.status(400).json({ error: "orderId is required." });
+      }
       let orderData: any = memOrders.find(o => o.id === orderId) || null;
       const orderDocRef = doc(db, "orders", orderId);
 
@@ -287,7 +637,7 @@ async function startServer() {
           if (orderSnap.exists()) {
             orderData = orderSnap.data();
           }
-        } catch (e) {
+        } catch {
           // Fallback already checked memOrders
         }
       }
@@ -295,18 +645,14 @@ async function startServer() {
       if (!orderData) {
         return res.status(404).json({ error: "Order not found" });
       }
-      
-      const tokenInfo = await getGoogleToken();
-      if (!tokenInfo) {
-        return res.status(400).json({ error: "Google Workspace credentials are offline or expired. Please re-authenticate first." });
-      }
 
-      await syncOrderToWorkspace(tokenInfo.accessToken, orderData, tokenInfo.spreadsheetId);
+      const syncResult = await dispatchOrderSync(orderData);
 
       const memIdx = memOrders.findIndex(o => o.id === orderId);
       if (memIdx !== -1) {
         memOrders[memIdx].syncStatus = "synced";
         memOrders[memIdx].syncedAt = Date.now();
+        memOrders[memIdx].syncMode = syncResult.mode;
         memOrders[memIdx].syncError = null;
       }
 
@@ -314,13 +660,14 @@ async function startServer() {
         await runFirestoreOp(() => updateDoc(orderDocRef, {
           syncStatus: "synced",
           syncedAt: Date.now(),
+          syncMode: syncResult.mode,
           syncError: null
         }), 1500, true);
-      } catch (e) {}
+      } catch {}
 
-      res.json({ status: "ok" });
+      res.json({ status: "ok", mode: syncResult.mode, spreadsheetId: syncResult.spreadsheetId || null });
     } catch (error: any) {
-      console.error("Manual Workspace sync failed:", error);
+      console.error("Manual order sync failed:", error);
       res.status(500).json({ error: error.message });
     }
   });
@@ -603,39 +950,43 @@ async function startServer() {
         // Firestore unprovisioned/offline fallback handled by memOrders
       }
 
-      // 2. Fetch active Google access token
-      const tokenInfo = await getGoogleToken();
-      if (!tokenInfo) {
-        // Fallback: order is saved for manual sync
+      // 2. Dispatch automatic sync (Plan 1 Permanent Apps Script Webhook first; legacy OAuth fallback)
+      const webhookStatus = getWebhookConfigStatus();
+      const hasLegacyToken = !webhookStatus.configured && Boolean(await getGoogleToken());
+
+      if (!webhookStatus.configured && !hasLegacyToken) {
+        const offlineMsg =
+          "Permanent Google Apps Script webhook is not configured yet. Saved for later manual sync by owner.";
         const memIdx = memOrders.findIndex(o => o.id === orderId);
         if (memIdx !== -1) {
           memOrders[memIdx].syncStatus = "failed";
-          memOrders[memIdx].syncError = "Google connection expired. Saved for later manual sync by owner.";
+          memOrders[memIdx].syncError = offlineMsg;
         }
 
         try {
           const orderDocRef = doc(db, "orders", orderId);
           await runFirestoreOp(() => updateDoc(orderDocRef, {
             syncStatus: "failed",
-            syncError: "Google connection expired. Saved for later manual sync by owner."
+            syncError: offlineMsg
           }), 1500, true);
-        } catch (e) {}
+        } catch {}
 
         return res.json({
           status: "ok",
           synced: false,
-          error: "Order received successfully! Google Workspace integration is temporarily offline. Owner will sync details shortly."
+          error: "Order received successfully! Automatic Google sync is pending configuration; the owner will sync details shortly."
         });
       }
 
-      // 3. Perform asynchronous Workspace Sync
+      // 3. Execute sync via Permanent Webhook (or legacy OAuth fallback)
       try {
-        await syncOrderToWorkspace(tokenInfo.accessToken, newOrder, tokenInfo.spreadsheetId);
+        const syncResult = await dispatchOrderSync(newOrder);
 
         const memIdx = memOrders.findIndex(o => o.id === orderId);
         if (memIdx !== -1) {
           memOrders[memIdx].syncStatus = "synced";
           memOrders[memIdx].syncedAt = Date.now();
+          memOrders[memIdx].syncMode = syncResult.mode;
           memOrders[memIdx].syncError = null;
         }
 
@@ -644,20 +995,21 @@ async function startServer() {
           await runFirestoreOp(() => updateDoc(orderDocRef, {
             syncStatus: "synced",
             syncedAt: Date.now(),
+            syncMode: syncResult.mode,
             syncError: null
           }), 1500, true);
-        } catch (e) {}
+        } catch {}
 
-        res.json({ status: "ok", synced: true });
+        res.json({ status: "ok", synced: true, mode: syncResult.mode });
       } catch (syncErr: any) {
-        console.error("Workspace sync failed during checkout:", syncErr);
+        console.error("Order sync failed during checkout:", syncErr);
 
-        if (syncErr.message?.includes("401") || syncErr.status === 401) {
+        if (!webhookStatus.configured && (syncErr.message?.includes("401") || syncErr.status === 401)) {
           memSettings.expiresAt = 0;
           try {
             const docRef = doc(db, "settings", "google_workspace");
             await runFirestoreOp(() => updateDoc(docRef, { expiresAt: 0 }), 1500, true);
-          } catch (e) {}
+          } catch {}
         }
 
         const memIdx = memOrders.findIndex(o => o.id === orderId);
@@ -672,12 +1024,12 @@ async function startServer() {
             syncStatus: "failed",
             syncError: syncErr.message || "Unknown Google Sync Error"
           }), 1500, true);
-        } catch (e) {}
+        } catch {}
 
         res.json({
           status: "ok",
           synced: false,
-          error: "Order logged safely, but Google Workspace sync encountered an error: " + syncErr.message
+          error: "Order logged safely, but automatic Google sync encountered an error: " + syncErr.message
         });
       }
     } catch (error: any) {
