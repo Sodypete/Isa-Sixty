@@ -114,8 +114,119 @@ async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
+  // Trust first reverse-proxy hop (Hostinger / Cloud Run / Nginx) so req.ip reflects the real client IP
+  app.set("trust proxy", 1);
+
   // Support parsing JSON body requests (order submissions and admin settings)
   app.use(express.json({ limit: "1mb" }));
+
+  // Bounded sliding-window rate limiter (prevents spam, quota exhaustion, and brute-force guessing)
+  interface RateBucket {
+    timestamps: number[];
+    lockedUntil: number;
+  }
+
+  function createRateLimiter(options: {
+    windowMs: number;
+    maxAttempts: number;
+    lockoutMs?: number;
+    maxKeys?: number;
+  }) {
+    const { windowMs, maxAttempts, lockoutMs = windowMs, maxKeys = 10_000 } = options;
+    const buckets = new Map<string, RateBucket>();
+
+    function pruneStale(now: number) {
+      if (buckets.size <= maxKeys) return;
+      for (const [k, b] of buckets.entries()) {
+        const recent = b.timestamps.filter((t) => now - t < windowMs);
+        if (recent.length === 0 && b.lockedUntil <= now) {
+          buckets.delete(k);
+        }
+      }
+      // Hard cap safety net if map is still oversized
+      while (buckets.size > maxKeys) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        buckets.delete(oldestKey);
+      }
+    }
+
+    return {
+      check(key: string): { allowed: boolean; retryAfterSec: number; remaining: number } {
+        const now = Date.now();
+        const bucket = buckets.get(key);
+        if (!bucket) {
+          return { allowed: true, retryAfterSec: 0, remaining: maxAttempts };
+        }
+        if (bucket.lockedUntil > now) {
+          return {
+            allowed: false,
+            retryAfterSec: Math.max(1, Math.ceil((bucket.lockedUntil - now) / 1000)),
+            remaining: 0,
+          };
+        }
+        bucket.timestamps = bucket.timestamps.filter((t) => now - t < windowMs);
+        if (bucket.timestamps.length >= maxAttempts) {
+          const oldest = bucket.timestamps[0];
+          const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+          return { allowed: false, retryAfterSec, remaining: 0 };
+        }
+        return {
+          allowed: true,
+          retryAfterSec: 0,
+          remaining: Math.max(0, maxAttempts - bucket.timestamps.length),
+        };
+      },
+      record(key: string): { locked: boolean; retryAfterSec: number; attempts: number } {
+        const now = Date.now();
+        pruneStale(now);
+        const bucket = buckets.get(key) || { timestamps: [], lockedUntil: 0 };
+        bucket.timestamps = bucket.timestamps.filter((t) => now - t < windowMs);
+        bucket.timestamps.push(now);
+        let locked = false;
+        let retryAfterSec = 0;
+        if (bucket.timestamps.length >= maxAttempts) {
+          bucket.lockedUntil = now + lockoutMs;
+          locked = true;
+          retryAfterSec = Math.max(1, Math.ceil(lockoutMs / 1000));
+        }
+        buckets.set(key, bucket);
+        return { locked, retryAfterSec, attempts: bucket.timestamps.length };
+      },
+      reset(key: string) {
+        buckets.delete(key);
+      },
+    };
+  }
+
+  function getClientIp(req: express.Request): string {
+    const ip = req.ip || req.socket?.remoteAddress || "unknown";
+    return String(ip).trim().slice(0, 80);
+  }
+
+  // Protection #1: Order submission limits (5/15min per IP + daily global cap to protect free Gmail quota)
+  const parsedDailyCap = Number.parseInt(process.env.MAX_DAILY_ORDERS || "45", 10);
+  const maxDailyOrders = Number.isFinite(parsedDailyCap)
+    ? Math.min(5000, Math.max(1, parsedDailyCap))
+    : 45;
+  const orderIpLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxAttempts: 5,
+    lockoutMs: 15 * 60 * 1000,
+  });
+  const orderDailyGlobalLimiter = createRateLimiter({
+    windowMs: 24 * 60 * 60 * 1000,
+    maxAttempts: maxDailyOrders,
+    lockoutMs: 60 * 60 * 1000,
+    maxKeys: 10,
+  });
+
+  // Protection #2: Admin login & first-run setup brute-force protection (5 failed attempts -> 15-min lockout)
+  const adminLoginLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxAttempts: 5,
+    lockoutMs: 15 * 60 * 1000,
+  });
 
   // In-memory fallback stores if Firestore is not provisioned
   let memSettings: {
@@ -429,6 +540,17 @@ async function startServer() {
   // One-time first-run password claim route (locked permanently once claimed or when ADMIN_PASSWORD env var is set)
   app.post("/api/admin/setup-password", async (req, res) => {
     try {
+      const clientIp = getClientIp(req);
+      const limitCheck = adminLoginLimiter.check(`setup:${clientIp}`);
+      if (!limitCheck.allowed) {
+        res.setHeader("Retry-After", String(limitCheck.retryAfterSec));
+        const waitMins = Math.max(1, Math.ceil(limitCheck.retryAfterSec / 60));
+        return res.status(429).json({
+          error: `Too many setup attempts. Please wait ${waitMins} minute${waitMins === 1 ? "" : "s"} before trying again.`,
+        });
+      }
+      adminLoginLimiter.record(`setup:${clientIp}`);
+
       if (getEnvAdminPassword()) {
         return res.status(403).json({ error: "Admin password is already managed by server environment variables." });
       }
@@ -453,6 +575,7 @@ async function startServer() {
         // Stored in memory when Firestore is unprovisioned
       }
 
+      adminLoginLimiter.reset(`setup:${clientIp}`);
       const token = signAdminToken();
       res.json({ status: "ok", token });
     } catch (err: any) {
@@ -463,6 +586,16 @@ async function startServer() {
   // Admin password sign-in (works on any domain without Firebase authorized-domain restrictions)
   app.post("/api/admin/login", async (req, res) => {
     try {
+      const clientIp = getClientIp(req);
+      const limitCheck = adminLoginLimiter.check(`login:${clientIp}`);
+      if (!limitCheck.allowed) {
+        res.setHeader("Retry-After", String(limitCheck.retryAfterSec));
+        const waitMins = Math.max(1, Math.ceil(limitCheck.retryAfterSec / 60));
+        return res.status(429).json({
+          error: `Too many failed login attempts. Please wait ${waitMins} minute${waitMins === 1 ? "" : "s"} before trying again.`,
+        });
+      }
+
       const password = typeof req.body?.password === "string" ? req.body.password : "";
       if (!password) {
         return res.status(400).json({ error: "Password is required." });
@@ -471,8 +604,16 @@ async function startServer() {
       const envPassword = getEnvAdminPassword();
       if (envPassword) {
         if (!timingSafeStringEqual(password, envPassword)) {
+          const rec = adminLoginLimiter.record(`login:${clientIp}`);
+          if (rec.locked) {
+            res.setHeader("Retry-After", String(rec.retryAfterSec));
+            return res.status(429).json({
+              error: "Too many failed login attempts. Your IP is temporarily locked for 15 minutes.",
+            });
+          }
           return res.status(401).json({ error: "Incorrect admin password." });
         }
+        adminLoginLimiter.reset(`login:${clientIp}`);
         return res.json({ status: "ok", token: signAdminToken() });
       }
 
@@ -481,9 +622,17 @@ async function startServer() {
         return res.status(409).json({ error: "Admin password has not been set up yet. Please complete first-run setup." });
       }
       if (!verifyPasswordScrypt(password, storedHash)) {
+        const rec = adminLoginLimiter.record(`login:${clientIp}`);
+        if (rec.locked) {
+          res.setHeader("Retry-After", String(rec.retryAfterSec));
+          return res.status(429).json({
+            error: "Too many failed login attempts. Your IP is temporarily locked for 15 minutes.",
+          });
+        }
         return res.status(401).json({ error: "Incorrect admin password." });
       }
 
+      adminLoginLimiter.reset(`login:${clientIp}`);
       res.json({ status: "ok", token: signAdminToken() });
     } catch (err: any) {
       res.status(500).json({ error: err.message || "Login failed." });
@@ -933,10 +1082,32 @@ async function startServer() {
   // API Route: Processes incoming order submissions from customers
   app.post("/api/submit-order", async (req, res) => {
     try {
+      const clientIp = getClientIp(req);
+      const ipLimit = orderIpLimiter.check(`order:${clientIp}`);
+      if (!ipLimit.allowed) {
+        res.setHeader("Retry-After", String(ipLimit.retryAfterSec));
+        const waitMins = Math.max(1, Math.ceil(ipLimit.retryAfterSec / 60));
+        return res.status(429).json({
+          error: `Too many order submissions from this connection. Please wait ${waitMins} minute${waitMins === 1 ? "" : "s"} or contact us directly at (639)-470-6430.`,
+        });
+      }
+      orderIpLimiter.record(`order:${clientIp}`);
+
       const { error: validationError, order: newOrder } = validateAndBuildServerOrder(req.body);
       if (validationError || !newOrder) {
         return res.status(400).json({ error: validationError || "Invalid order data." });
       }
+
+      // Global 24-hour cap (protects free @gmail.com daily email quota against distributed spam bursts)
+      const globalLimit = orderDailyGlobalLimiter.check("global:orders");
+      if (!globalLimit.allowed) {
+        res.setHeader("Retry-After", String(globalLimit.retryAfterSec));
+        return res.status(429).json({
+          error: "We have reached today's online order limit. Please call (639)-470-6430 or email isaiahsixtycreations@gmail.com to place your order directly.",
+        });
+      }
+      orderDailyGlobalLimiter.record("global:orders");
+
       const orderId = newOrder.id;
 
       // Push to in-memory orders
