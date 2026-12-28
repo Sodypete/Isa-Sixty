@@ -218,12 +218,13 @@ export const ChinChinCheckoutPage: React.FC<ChinChinCheckoutPageProps> = ({
       <p style="margin: 4px 0; font-size: 14px; font-weight: bold; color: #4B2F1D;"><b>Total:</b> $${billing.total.toFixed(2)}</p>
     `;
 
+    const { cardDetails: _omittedCardDetails, ...safeOrderPayload } = finalOrder;
     try {
       const response = await fetch('/api/submit-order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...finalOrder,
+          ...safeOrderPayload,
           cartItems: cart.map((item) => ({ id: item.menuItem.id, quantity: item.quantity })),
           itemsText,
           categories,

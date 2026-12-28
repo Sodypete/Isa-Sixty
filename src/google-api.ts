@@ -31,6 +31,20 @@ const escapeHtml = (value: unknown): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
+const sanitizeHeaderValue = (value: unknown): string =>
+  String(value ?? '')
+    .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const sanitizeSheetCell = (value: unknown): string => {
+  const str = String(value ?? '');
+  return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+};
+
+const isValidSpreadsheetId = (id: unknown): id is string =>
+  typeof id === 'string' && /^[A-Za-z0-9_-]{10,120}$/.test(id);
+
 export const sendOrderEmails = async (
   accessToken: string,
   orderDetails: {
@@ -75,7 +89,10 @@ export const sendOrderEmails = async (
     : '';
 
   // 1. Customer Receipt Email Content
-  const customerSubject = `Order Receipt - Isaiah Sixty Creations [${orderDetails.id}]`;
+  const safeHeaderId = sanitizeHeaderValue(orderDetails.id);
+  const safeHeaderName = sanitizeHeaderValue(orderDetails.customerName);
+  const safeHeaderCustomerEmail = sanitizeHeaderValue(orderDetails.customerEmail);
+  const customerSubject = `Order Receipt - Isaiah Sixty Creations [${safeHeaderId}]`;
   const customerBodyHtml = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #eaeaea; border-radius: 12px; color: #333;">
       <h2 style="color: #8B5E34; border-bottom: 2px solid #8B5E34; padding-bottom: 10px; margin-top: 0;">Isaiah Sixty Creations</h2>
@@ -114,7 +131,7 @@ export const sendOrderEmails = async (
   `;
 
   // 2. Owner Alert Email Content
-  const ownerSubject = `[Catering Order] ${orderDetails.id} - ${orderDetails.customerName}`;
+  const ownerSubject = `[Catering Order] ${safeHeaderId} - ${safeHeaderName}`;
   const formattedSpecialInstructions = orderDetails.specialInstructions 
     ? `<p style="color: #991b1b; background-color: #fef2f2; border: 1px solid #fca5a5; padding: 12px; border-radius: 6px; font-size: 14px;"><b>SPECIAL INSTRUCTIONS: ${escapeHtml(orderDetails.specialInstructions.toUpperCase())}</b></p>`
     : '<p style="color: #6b7280; font-size: 13px;">No special instructions specified.</p>';
@@ -156,24 +173,26 @@ export const sendOrderEmails = async (
     </div>
   `;
 
-  // Dispatch email to Customer
-  const customerEmailRaw = [
-    `To: ${orderDetails.customerEmail}`,
-    'Content-Type: text/html; charset=utf-8',
-    'MIME-Version: 1.0',
-    `Subject: ${customerSubject}`,
-    '',
-    customerBodyHtml
-  ].join('\r\n');
+  // Dispatch email to Customer (only when recipient address is valid)
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeHeaderCustomerEmail)) {
+    const customerEmailRaw = [
+      `To: ${safeHeaderCustomerEmail}`,
+      'Content-Type: text/html; charset=utf-8',
+      'MIME-Version: 1.0',
+      `Subject: ${customerSubject}`,
+      '',
+      customerBodyHtml
+    ].join('\r\n');
 
-  await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({ raw: encodeBase64Url(customerEmailRaw) })
-  });
+    await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ raw: encodeBase64Url(customerEmailRaw) })
+    });
+  }
 
   // Dispatch email copy to Owner
   const ownerEmailRaw = [
@@ -204,7 +223,7 @@ export const getOrCreateSpreadsheet = async (
   cachedSpreadsheetId?: string | null,
   onNewSheetCreated?: (id: string) => Promise<void> | void
 ): Promise<string> => {
-  if (cachedSpreadsheetId) {
+  if (isValidSpreadsheetId(cachedSpreadsheetId)) {
     try {
       const testRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${cachedSpreadsheetId}?fields=spreadsheetId`, {
         headers: { Authorization: `Bearer ${accessToken}` }
@@ -410,17 +429,21 @@ export const appendOrderToSheet = async (
     console.error('Error generating monthly summary:', err);
   }
 
+  if (!isValidSpreadsheetId(spreadsheetId)) {
+    throw new Error('Invalid spreadsheet ID.');
+  }
+
   const rowValue = [
-    order.id,
-    order.categories,
-    order.quantities,
-    order.items,
-    order.amountPaid,
-    order.paymentStatus,
-    order.dateOrdered,
-    order.timeOrdered,
-    order.orderDate,
-    order.orderTime
+    sanitizeSheetCell(order.id),
+    sanitizeSheetCell(order.categories),
+    sanitizeSheetCell(order.quantities),
+    sanitizeSheetCell(order.items),
+    Number(order.amountPaid) || 0,
+    sanitizeSheetCell(order.paymentStatus),
+    sanitizeSheetCell(order.dateOrdered),
+    sanitizeSheetCell(order.timeOrdered),
+    sanitizeSheetCell(order.orderDate),
+    sanitizeSheetCell(order.orderTime)
   ];
 
   const appendRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Sheet1!A:J:append?valueInputOption=USER_ENTERED`, {

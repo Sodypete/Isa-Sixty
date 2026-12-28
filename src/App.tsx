@@ -411,13 +411,14 @@ export default function App() {
       <p style="margin: 4px 0; font-size: 13px; color: #991b1b;"><b>Remaining Balance:</b> $${billingSummary.remainingBalance.toFixed(2)} CAD</p>
     `;
 
-    // Call backend API for workspace integration
+    // Call backend API for workspace integration (never transmit raw card fields)
+    const { cardDetails: _omittedCardDetails, ...safeOrderPayload } = finalOrder;
     try {
         const response = await fetch('/api/submit-order', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                ...finalOrder,
+                ...safeOrderPayload,
                 cartItems: cart.map((item) => ({ id: item.menuItem.id, quantity: item.quantity })),
                 itemsText,
                 categories,

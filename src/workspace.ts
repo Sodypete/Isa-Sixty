@@ -113,6 +113,28 @@ const encodeBase64Url = (str: string): string => {
   return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
 
+const escapeHtml = (value: unknown): string =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const sanitizeHeaderValue = (value: unknown): string =>
+  String(value ?? '')
+    .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const sanitizeSheetCell = (value: unknown): string => {
+  const str = String(value ?? '');
+  return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+};
+
+const isValidSpreadsheetId = (id: unknown): id is string =>
+  typeof id === 'string' && /^[A-Za-z0-9_-]{10,120}$/.test(id);
+
 /**
  * Dispatches order receipt emails via the Gmail API
  * - One email to the customer with order receipt details
@@ -143,29 +165,41 @@ export const sendOrderEmails = async (
       ? '80% DEPOSIT PAID (Balance due)'
       : 'PENDING PAYMENT';
 
+  const safeId = escapeHtml(orderDetails.id);
+  const safeName = escapeHtml(orderDetails.customerName);
+  const safeEmail = escapeHtml(orderDetails.customerEmail);
+  const safePhone = escapeHtml(orderDetails.customerPhone);
+  const safeOrderType = escapeHtml(orderDetails.orderType.toUpperCase());
+  const safeEventDate = escapeHtml(orderDetails.eventDate);
+  const safeEventTime = escapeHtml(orderDetails.eventTime);
+  const safeItemsText = escapeHtml(orderDetails.itemsText);
+  const safeHeaderId = sanitizeHeaderValue(orderDetails.id);
+  const safeHeaderName = sanitizeHeaderValue(orderDetails.customerName);
+  const safeHeaderCustomerEmail = sanitizeHeaderValue(orderDetails.customerEmail);
+
   // Format delivery address HTML
   const deliveryAddressHtml = orderDetails.deliveryAddress
-    ? `<p style="margin: 4px 0;"><b>Delivery Address:</b> ${orderDetails.deliveryAddress}</p>`
+    ? `<p style="margin: 4px 0;"><b>Delivery Address:</b> ${escapeHtml(orderDetails.deliveryAddress)}</p>`
     : '';
 
   // 1. Customer Receipt Email Content
-  const customerSubject = `Order Receipt - Isaiah Sixty Creations [${orderDetails.id}]`;
+  const customerSubject = `Order Receipt - Isaiah Sixty Creations [${safeHeaderId}]`;
   const customerBodyHtml = `
-    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #eaeaea; rounded: 12px; color: #333;">
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #eaeaea; border-radius: 12px; color: #333;">
       <h2 style="color: #8B5E34; border-bottom: 2px solid #8B5E34; padding-bottom: 10px; margin-top: 0;">Isaiah Sixty Creations</h2>
       <p style="font-size: 14px; line-height: 1.5;">Dear Valued Customer,</p>
       <p style="font-size: 14px; line-height: 1.5;">Your order is as follows:</p>
       
       <div style="background-color: #fdfbf7; border: 1px solid #f5efeb; padding: 15px; border-radius: 8px; margin: 15px 0;">
-        <h3 style="margin-top: 0; color: #4B2F1D; font-size: 15px;">Order Summary [${orderDetails.id}]</h3>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Name:</b> ${orderDetails.customerName}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Contact Phone:</b> ${orderDetails.customerPhone}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Fulfillment:</b> ${orderDetails.orderType.toUpperCase()}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Date & Time:</b> ${orderDetails.eventDate} @ ${orderDetails.eventTime}</p>
+        <h3 style="margin-top: 0; color: #4B2F1D; font-size: 15px;">Order Summary [${safeId}]</h3>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Name:</b> ${safeName}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Contact Phone:</b> ${safePhone}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Fulfillment:</b> ${safeOrderType}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Date & Time:</b> ${safeEventDate} @ ${safeEventTime}</p>
         ${deliveryAddressHtml}
         
         <h4 style="border-top: 1px dashed #eaeaea; padding-top: 10px; margin-bottom: 8px; color: #4B2F1D; font-size: 13px;">Ordered Items:</h4>
-        <pre style="font-family: monospace; font-size: 12px; white-space: pre-wrap; background: #fff; padding: 10px; border-radius: 4px; border: 1px solid #eaeaea; margin: 0;">${orderDetails.itemsText}</pre>
+        <pre style="font-family: monospace; font-size: 12px; white-space: pre-wrap; background: #fff; padding: 10px; border-radius: 4px; border: 1px solid #eaeaea; margin: 0;">${safeItemsText}</pre>
         
         <div style="border-top: 1px dashed #eaeaea; padding-top: 10px; margin-top: 15px;">
           ${orderDetails.billingHtml}
@@ -187,9 +221,9 @@ export const sendOrderEmails = async (
   `;
 
   // 2. Owner Alert Email Content
-  const ownerSubject = `${orderDetails.id}, ${orderDetails.customerName}`;
+  const ownerSubject = `${safeHeaderId}, ${safeHeaderName}`;
   const formattedSpecialInstructions = orderDetails.specialInstructions 
-    ? `<p style="color: #991b1b; background-color: #fef2f2; border: 1px solid #fca5a5; padding: 12px; border-radius: 6px; font-size: 14px;"><b>SPECIAL INSTRUCTIONS: ${orderDetails.specialInstructions.toUpperCase()}</b></p>`
+    ? `<p style="color: #991b1b; background-color: #fef2f2; border: 1px solid #fca5a5; padding: 12px; border-radius: 6px; font-size: 14px;"><b>SPECIAL INSTRUCTIONS: ${escapeHtml(orderDetails.specialInstructions.toUpperCase())}</b></p>`
     : '<p style="color: #6b7280; font-size: 13px;">No special instructions specified.</p>';
 
   const ownerBodyHtml = `
@@ -198,16 +232,16 @@ export const sendOrderEmails = async (
       <p style="font-size: 14px;">A new catering event has been booked. Details below:</p>
       
       <div style="background-color: #f9fafb; border: 1px solid #e5e7eb; padding: 15px; border-radius: 8px; margin: 15px 0;">
-        <p style="margin: 4px 0; font-size: 13px;"><b>Order ID:</b> ${orderDetails.id}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Name:</b> ${orderDetails.customerName}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Email:</b> ${orderDetails.customerEmail}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Phone:</b> ${orderDetails.customerPhone}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Fulfillment:</b> ${orderDetails.orderType.toUpperCase()}</p>
-        <p style="margin: 4px 0; font-size: 13px;"><b>Order Date & Time:</b> <b>${orderDetails.eventDate} @ ${orderDetails.eventTime}</b></p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Order ID:</b> ${safeId}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Name:</b> ${safeName}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Email:</b> ${safeEmail}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Customer Phone:</b> ${safePhone}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Fulfillment:</b> ${safeOrderType}</p>
+        <p style="margin: 4px 0; font-size: 13px;"><b>Order Date & Time:</b> <b>${safeEventDate} @ ${safeEventTime}</b></p>
         ${deliveryAddressHtml}
         
         <h4 style="border-top: 1px dashed #e5e7eb; padding-top: 10px; margin-bottom: 8px;">Ordered Items:</h4>
-        <pre style="font-family: monospace; font-size: 12px; white-space: pre-wrap; background: #fff; padding: 10px; border: 1px solid #e5e7eb; margin: 0;">${orderDetails.itemsText}</pre>
+        <pre style="font-family: monospace; font-size: 12px; white-space: pre-wrap; background: #fff; padding: 10px; border: 1px solid #e5e7eb; margin: 0;">${safeItemsText}</pre>
         
         <div style="border-top: 1px dashed #e5e7eb; padding-top: 10px; margin-top: 15px;">
           ${orderDetails.billingHtml}
@@ -224,24 +258,26 @@ export const sendOrderEmails = async (
     </div>
   `;
 
-  // Dispatch email to Customer
-  const customerEmailRaw = [
-    `To: ${orderDetails.customerEmail}`,
-    'Content-Type: text/html; charset=utf-8',
-    'MIME-Version: 1.0',
-    `Subject: ${customerSubject}`,
-    '',
-    customerBodyHtml
-  ].join('\r\n');
+  // Dispatch email to Customer (only when recipient address is valid)
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeHeaderCustomerEmail)) {
+    const customerEmailRaw = [
+      `To: ${safeHeaderCustomerEmail}`,
+      'Content-Type: text/html; charset=utf-8',
+      'MIME-Version: 1.0',
+      `Subject: ${customerSubject}`,
+      '',
+      customerBodyHtml
+    ].join('\r\n');
 
-  await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({ raw: encodeBase64Url(customerEmailRaw) })
-  });
+    await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ raw: encodeBase64Url(customerEmailRaw) })
+    });
+  }
 
   // Dispatch email copy to Owner
   const ownerEmailRaw = [
@@ -268,9 +304,9 @@ export const sendOrderEmails = async (
  * If not found, creates one with headers and returns the Spreadsheet ID.
  */
 export const getOrCreateSpreadsheet = async (accessToken: string): Promise<string> => {
-  // First, check localStorage cache
+  // First, check localStorage cache (validate format before inserting into API URL)
   const cachedId = localStorage.getItem('isc_spreadsheet_id');
-  if (cachedId) {
+  if (isValidSpreadsheetId(cachedId)) {
     try {
       // Validate cached spreadsheet exists
       const testRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${cachedId}?fields=spreadsheetId`, {
@@ -482,18 +518,22 @@ export const appendOrderToSheet = async (
     console.error('Error generating monthly summary:', err);
   }
 
+  if (!isValidSpreadsheetId(spreadsheetId)) {
+    throw new Error('Invalid spreadsheet ID.');
+  }
+
   // 2. Append the new order row
   const rowValue = [
-    order.id,
-    order.categories,
-    order.quantities,
-    order.items,
-    order.amountPaid,
-    order.paymentStatus,
-    order.dateOrdered,
-    order.timeOrdered,
-    order.orderDate,
-    order.orderTime
+    sanitizeSheetCell(order.id),
+    sanitizeSheetCell(order.categories),
+    sanitizeSheetCell(order.quantities),
+    sanitizeSheetCell(order.items),
+    Number(order.amountPaid) || 0,
+    sanitizeSheetCell(order.paymentStatus),
+    sanitizeSheetCell(order.dateOrdered),
+    sanitizeSheetCell(order.timeOrdered),
+    sanitizeSheetCell(order.orderDate),
+    sanitizeSheetCell(order.orderTime)
   ];
 
   const appendRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Sheet1!A:J:append?valueInputOption=USER_ENTERED`, {

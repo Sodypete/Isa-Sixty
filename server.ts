@@ -114,6 +114,15 @@ async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
+  // Disable framework fingerprinting and apply safe, iframe-compatible security headers
+  app.disable("x-powered-by");
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "geolocation=(), microphone=(), camera=()");
+    next();
+  });
+
   // Trust first reverse-proxy hop (Hostinger / Cloud Run / Nginx) so req.ip reflects the real client IP
   app.set("trust proxy", 1);
 
@@ -702,14 +711,22 @@ async function startServer() {
   app.post("/api/admin/save-token", requireAdminAuth, async (req, res) => {
     try {
       const { accessToken, email, expiresAt } = req.body;
-      if (typeof accessToken !== "string" || !accessToken.trim()) {
+      if (typeof accessToken !== "string" || !accessToken.trim() || accessToken.length > 4096) {
         return res.status(400).json({ error: "Invalid access token." });
       }
-      memSettings.accessToken = accessToken;
-      memSettings.email = typeof email === "string" ? email : null;
-      memSettings.expiresAt = typeof expiresAt === "number" ? expiresAt : Date.now() + 3500 * 1000;
-      if (typeof req.body.spreadsheetId === "string" && req.body.spreadsheetId) {
-        memSettings.spreadsheetId = req.body.spreadsheetId;
+      memSettings.accessToken = accessToken.trim();
+      memSettings.email = typeof email === "string"
+        ? email.replace(/[\r\n\x00-\x1f\x7f]+/g, "").trim().slice(0, 160)
+        : null;
+      memSettings.expiresAt = typeof expiresAt === "number" && Number.isFinite(expiresAt)
+        ? expiresAt
+        : Date.now() + 3500 * 1000;
+      if (typeof req.body.spreadsheetId === "string" && req.body.spreadsheetId.trim()) {
+        const candidateSheetId = req.body.spreadsheetId.trim();
+        if (!/^[A-Za-z0-9_-]{10,120}$/.test(candidateSheetId)) {
+          return res.status(400).json({ error: "Invalid spreadsheetId format." });
+        }
+        memSettings.spreadsheetId = candidateSheetId;
       }
 
       try {
@@ -774,8 +791,8 @@ async function startServer() {
   app.post("/api/admin/sync-order", requireAdminAuth, async (req, res) => {
     try {
       const orderId = typeof req.body?.orderId === "string" ? req.body.orderId.trim() : "";
-      if (!orderId) {
-        return res.status(400).json({ error: "orderId is required." });
+      if (!orderId || !/^ISC-(?:CC-)?[A-Za-z0-9_-]{4,24}$/.test(orderId)) {
+        return res.status(400).json({ error: "A valid orderId is required." });
       }
       let orderData: any = memOrders.find(o => o.id === orderId) || null;
       const orderDocRef = doc(db, "orders", orderId);
@@ -833,9 +850,18 @@ async function startServer() {
       return { error: "Invalid request payload." };
     }
 
-    const customerName = typeof rawBody.customerName === "string" ? rawBody.customerName.trim().slice(0, 120) : "";
-    const customerEmail = typeof rawBody.customerEmail === "string" ? rawBody.customerEmail.trim().slice(0, 160) : "";
-    const customerPhone = typeof rawBody.customerPhone === "string" ? rawBody.customerPhone.trim().slice(0, 40) : "";
+    const sanitizeSingleLine = (val: unknown, maxLen: number): string =>
+      typeof val === "string"
+        ? val.replace(/[\r\n\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen)
+        : "";
+    const sanitizeMultiline = (val: unknown, maxLen: number): string =>
+      typeof val === "string"
+        ? val.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, "").trim().slice(0, maxLen)
+        : "";
+
+    const customerName = sanitizeSingleLine(rawBody.customerName, 120);
+    const customerEmail = sanitizeSingleLine(rawBody.customerEmail, 160);
+    const customerPhone = sanitizeSingleLine(rawBody.customerPhone, 40);
 
     if (!customerName) return { error: "Customer name is required." };
     if (!customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
@@ -906,16 +932,14 @@ async function startServer() {
       ? rawId
       : `${safeOrderIdPrefix}${Date.now()}`;
 
-    const shippingStreet = typeof rawBody.shippingStreet === "string" ? rawBody.shippingStreet.trim().slice(0, 160) : undefined;
-    const shippingCity = typeof rawBody.shippingCity === "string" ? rawBody.shippingCity.trim().slice(0, 80) : undefined;
-    const shippingState = typeof rawBody.shippingState === "string" ? rawBody.shippingState.trim().slice(0, 60) : undefined;
-    const shippingPostalCode = typeof rawBody.shippingPostalCode === "string" ? rawBody.shippingPostalCode.trim().slice(0, 30) : undefined;
-    const rawDeliveryAddress = typeof rawBody.deliveryAddress === "string" ? rawBody.deliveryAddress.trim().slice(0, 300) : "";
+    const shippingStreet = sanitizeSingleLine(rawBody.shippingStreet, 160) || undefined;
+    const shippingCity = sanitizeSingleLine(rawBody.shippingCity, 80) || undefined;
+    const shippingState = sanitizeSingleLine(rawBody.shippingState, 60) || undefined;
+    const shippingPostalCode = sanitizeSingleLine(rawBody.shippingPostalCode, 30) || undefined;
+    const rawDeliveryAddress = sanitizeSingleLine(rawBody.deliveryAddress, 300);
 
-    const specialInstructions = typeof rawBody.specialInstructions === "string" ? rawBody.specialInstructions.trim().slice(0, 1000) : "";
-    const interacRefNumber = typeof rawBody.interacRefNumber === "string" && rawBody.interacRefNumber.trim()
-      ? rawBody.interacRefNumber.trim().slice(0, 80)
-      : undefined;
+    const specialInstructions = sanitizeMultiline(rawBody.specialInstructions, 1000);
+    const interacRefNumber = sanitizeSingleLine(rawBody.interacRefNumber, 80) || undefined;
 
     const eventDate = typeof rawBody.eventDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawBody.eventDate)
       ? rawBody.eventDate
@@ -1110,8 +1134,11 @@ async function startServer() {
 
       const orderId = newOrder.id;
 
-      // Push to in-memory orders
+      // Push to bounded in-memory orders cache (cap at 500 recent orders)
       memOrders.unshift(newOrder);
+      if (memOrders.length > 500) {
+        memOrders.length = 500;
+      }
 
       // 1. Log order to database first so customer records are never lost
       try {

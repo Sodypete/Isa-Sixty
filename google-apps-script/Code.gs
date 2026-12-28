@@ -129,6 +129,13 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+function sanitizeHeader(value) {
+  return String(value == null ? '' : value)
+    .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 // Neutralize spreadsheet formula injection on untrusted customer text cells
 function sanitizeSheetCell(value) {
   const str = String(value == null ? '' : value);
@@ -374,7 +381,11 @@ function sendOrderNotificationEmails(order, ownerEmail) {
   const billingHtml = buildBillingSummaryHtml(order);
 
   // 1. Customer Receipt Email
-  const customerSubject = 'Order Receipt - Isaiah Sixty Creations [' + order.id + ']';
+  const cleanOrderId = sanitizeHeader(order.id);
+  const cleanCustomerName = sanitizeHeader(order.customerName || 'Customer');
+  const cleanCustomerEmail = sanitizeHeader(order.customerEmail || '');
+  const hasValidCustomerEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanCustomerEmail);
+  const customerSubject = 'Order Receipt - Isaiah Sixty Creations [' + cleanOrderId + ']';
   const customerHtml =
     '<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #eaeaea; border-radius: 12px; color: #333;">' +
       '<h2 style="color: #8B5E34; border-bottom: 2px solid #8B5E34; padding-bottom: 10px; margin-top: 0;">Isaiah Sixty Creations</h2>' +
@@ -406,9 +417,9 @@ function sendOrderNotificationEmails(order, ownerEmail) {
       '<p style="font-size: 14px; line-height: 1.5; margin-top: 20px;">Have a delicious day,<br><b>Isaiah Sixty Creations</b></p>' +
     '</div>';
 
-  if (order.customerEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(order.customerEmail))) {
+  if (hasValidCustomerEmail) {
     MailApp.sendEmail({
-      to: String(order.customerEmail),
+      to: cleanCustomerEmail,
       subject: customerSubject,
       htmlBody: customerHtml,
       name: 'Isaiah Sixty Creations'
@@ -416,7 +427,7 @@ function sendOrderNotificationEmails(order, ownerEmail) {
   }
 
   // 2. Owner Notification Email
-  const ownerSubject = '[New Order] ' + order.id + ' - ' + (order.customerName || 'Customer');
+  const ownerSubject = '[New Order] ' + cleanOrderId + ' - ' + cleanCustomerName;
   const chicagoHtml = order.isChicagoLocalPickup
     ? '<p style="color: #92400e; background-color: #fef3c7; border: 1px solid #f59e0b; padding: 10px 12px; border-radius: 6px; font-size: 13px; margin: 10px 0;"><b>BACKEND SHIPPING LOGIC (CHICAGO LOCAL PICKUP):</b> ' +
       escapeHtml(order.pickupAddressNote || 'Shipping location is Chicago — all pickups are local and the address will be sent when the order is confirmed.') +
@@ -453,7 +464,7 @@ function sendOrderNotificationEmails(order, ownerEmail) {
 
   MailApp.sendEmail({
     to: ownerEmail,
-    replyTo: order.customerEmail || ownerEmail,
+    replyTo: hasValidCustomerEmail ? cleanCustomerEmail : ownerEmail,
     subject: ownerSubject,
     htmlBody: ownerHtml,
     name: 'Isaiah Sixty Creations Orders'
