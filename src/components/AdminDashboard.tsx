@@ -46,6 +46,7 @@ interface ConnectionStatus {
   connected: boolean;
   permanent: boolean;
   webhookConfigured: boolean;
+  statusReason?: string | null;
   webhookAccount: string | null;
   webhookLastCheckedAt: number | null;
   remainingDailyEmails: number | null;
@@ -435,7 +436,11 @@ export default function AdminDashboard() {
             {!status.webhookConfigured && (
               <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-                <span>Automatic order sync is not currently active on this server.</span>
+                <span>
+                  {status.statusReason
+                    ? `Automatic order sync is offline: ${status.statusReason}`
+                    : 'Automatic order sync is not currently active on this server.'}
+                </span>
               </div>
             )}
 

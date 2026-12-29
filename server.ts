@@ -86,26 +86,46 @@ function verifyAdminToken(token: string): boolean {
   }
 }
 
+function cleanEnvValue(val: string | undefined): string {
+  const trimmed = (val || "").trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function getConfiguredWebhookUrlRaw(): string {
+  return cleanEnvValue(process.env.APPS_SCRIPT_WEBHOOK_URL || process.env.WEBHOOK_URL);
+}
+
+function getConfiguredWebhookSecret(): string {
+  return cleanEnvValue(process.env.APPS_SCRIPT_WEBHOOK_SECRET || process.env.WEBHOOK_SECRET);
+}
+
 function parseAndValidateAppsScriptUrl(rawUrl: string | undefined): { valid: boolean; url?: string; error?: string } {
-  const trimmed = (rawUrl || "").trim();
+  const trimmed = cleanEnvValue(rawUrl);
   if (!trimmed) {
-    return { valid: false, error: "APPS_SCRIPT_WEBHOOK_URL is not configured." };
+    return { valid: false, error: "Webhook URL is not set on the server." };
   }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { valid: false, error: "APPS_SCRIPT_WEBHOOK_URL is not a valid URL." };
+    return { valid: false, error: "Webhook URL is not a valid URL." };
   }
   if (parsed.protocol !== "https:") {
-    return { valid: false, error: "APPS_SCRIPT_WEBHOOK_URL must use HTTPS." };
+    return { valid: false, error: "Webhook URL must start with https://." };
   }
   const allowedHosts = new Set(["script.google.com", "script.googleusercontent.com"]);
   if (!allowedHosts.has(parsed.hostname.toLowerCase())) {
-    return { valid: false, error: "APPS_SCRIPT_WEBHOOK_URL must point to script.google.com." };
+    return { valid: false, error: "Webhook URL must point to script.google.com." };
   }
-  if (!parsed.pathname.startsWith("/macros/s/")) {
-    return { valid: false, error: "APPS_SCRIPT_WEBHOOK_URL must be a deployed Google Apps Script Web App (/macros/s/.../exec)." };
+  const validPath = /^\/(?:a\/macros\/[^/]+\/s\/|macros\/(?:u\/\d+\/)?s\/)/.test(parsed.pathname);
+  if (!validPath) {
+    return { valid: false, error: "Webhook URL must be a deployed Google Web App (/macros/s/.../exec) link, not the editor link." };
   }
   return { valid: true, url: parsed.toString() };
 }
@@ -323,7 +343,7 @@ async function startServer() {
   }
 
   function getEnvAdminPassword(): string {
-    return (process.env.ADMIN_PASSWORD || "").trim();
+    return cleanEnvValue(process.env.ADMIN_PASSWORD);
   }
 
   function requireAdminAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
@@ -336,8 +356,8 @@ async function startServer() {
   }
 
   function getWebhookConfigStatus() {
-    const urlCheck = parseAndValidateAppsScriptUrl(process.env.APPS_SCRIPT_WEBHOOK_URL);
-    const hasSecret = Boolean((process.env.APPS_SCRIPT_WEBHOOK_SECRET || "").trim());
+    const urlCheck = parseAndValidateAppsScriptUrl(getConfiguredWebhookUrlRaw());
+    const hasSecret = Boolean(getConfiguredWebhookSecret());
     return {
       urlValid: urlCheck.valid,
       hasSecret,
@@ -345,7 +365,7 @@ async function startServer() {
       configError: !urlCheck.valid
         ? urlCheck.error
         : !hasSecret
-          ? "APPS_SCRIPT_WEBHOOK_SECRET is not configured."
+          ? "Webhook secret is not set on the server."
           : null,
     };
   }
@@ -355,13 +375,13 @@ async function startServer() {
    * Handles Google Apps Script's standard POST -> 302 -> GET JSON response flow.
    */
   async function callAppsScriptWebhook(payload: Record<string, any>): Promise<any> {
-    const urlCheck = parseAndValidateAppsScriptUrl(process.env.APPS_SCRIPT_WEBHOOK_URL);
+    const urlCheck = parseAndValidateAppsScriptUrl(getConfiguredWebhookUrlRaw());
     if (!urlCheck.valid || !urlCheck.url) {
-      throw new Error(urlCheck.error || "Apps Script webhook URL is not configured.");
+      throw new Error(urlCheck.error || "Webhook URL is not configured.");
     }
-    const secret = (process.env.APPS_SCRIPT_WEBHOOK_SECRET || "").trim();
+    const secret = getConfiguredWebhookSecret();
     if (!secret) {
-      throw new Error("APPS_SCRIPT_WEBHOOK_SECRET is not configured on the server.");
+      throw new Error("Webhook secret is not configured on the server.");
     }
 
     const controller = new AbortController();
@@ -618,6 +638,7 @@ async function startServer() {
       connected: webhook.configured || oauthConnected,
       permanent: webhook.configured,
       webhookConfigured: webhook.configured,
+      statusReason: webhook.configError,
       webhookAccount: memSettings.webhookAccount || (webhook.configured ? "isaiahsixtycreations@gmail.com" : null),
       webhookLastCheckedAt: memSettings.webhookLastCheckedAt,
       remainingDailyEmails: memSettings.remainingDailyEmails,
